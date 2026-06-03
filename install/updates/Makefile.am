@@ -76,6 +76,7 @@ app_DATA =				\
 	81-externalmembers.update	\
 	90-post_upgrade_plugins.update	\
 	91-admins-privileges.update	\
+	92-ahdapa.update		\
 	$(NULL)
 
 EXTRA_DIST =				\
