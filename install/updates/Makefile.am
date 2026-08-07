@@ -77,6 +77,7 @@ app_DATA =				\
 	90-post_upgrade_plugins.update	\
 	91-admins-privileges.update	\
 	92-ahdapa.update		\
+	93-akamu.update			\
 	$(NULL)
 
 EXTRA_DIST =				\
