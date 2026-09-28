@@ -387,6 +387,17 @@ class AhdapaInstance(SimpleServiceInstance):
                 domain=self.domain,
             )
         else:
+            # Existing deployments that already route IdP logins through
+            # ahdapa may still have Kerberos clients without DARC support:
+            # keep them working until the admin sets
+            # ahdapa_darc_confirmation = required.
+            if (_read_global_option(OTPD_ISSUER_OPTION)
+                    and _set_global_options({DARC_OPTION: 'off'})):
+                logger.warning(
+                    'DARC return confirmation is off for Kerberos IdP '
+                    'logins. Set %s = required in %s and run '
+                    'ipa-server-upgrade once all clients run SSSD with '
+                    'DARC support.', DARC_OPTION, paths.IPA_DEFAULT_CONF)
             self._configure_otpd_client()
             self._configure_ahdapa()
             self._configure_gssproxy()
