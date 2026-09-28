@@ -7,6 +7,8 @@ import logging
 import os
 import pwd
 
+from configparser import RawConfigParser
+
 from ipalib import api
 from ipalib.kinit import kinit_password
 from ipaplatform import services
@@ -23,6 +25,10 @@ logger = logging.getLogger(__name__)
 AHDAPA_USER = 'ahdapa'
 HBAC_RULE_NAME = 'IPA Web UI access'
 
+# /etc/ipa/default.conf [global] setting read by this installer.
+DARC_OPTION = 'ahdapa_darc_confirmation'
+DARC_VALUES = ('required', 'off')
+
 
 def idp_client_id(fqdn):
     """Per-host OAuth2 client_id for this replica's Web UI.
@@ -33,6 +39,24 @@ def idp_client_id(fqdn):
     install/upgrade overwrite the redirect_uris the others depend on.
     """
     return 'ipa-webui-{}'.format(fqdn)
+
+
+def _read_global_option(name):
+    parser = RawConfigParser()
+    parser.read(paths.IPA_DEFAULT_CONF)
+    if parser.has_option('global', name):
+        return parser.get('global', name).strip()
+    return None
+
+
+def darc_confirmation():
+    """DARC rollout setting: 'required' (default) or 'off'."""
+    value = (_read_global_option(DARC_OPTION) or 'required').lower()
+    if value not in DARC_VALUES:
+        logger.warning('Ignoring %s = %s in %s, using "required"',
+                       DARC_OPTION, value, paths.IPA_DEFAULT_CONF)
+        value = 'required'
+    return value
 
 
 def _get_ahdapa_user():
@@ -127,6 +151,14 @@ class AhdapaInstance(SimpleServiceInstance):
     def _configure_ahdapa(self):
         ahdapa_pw = _get_ahdapa_user()
         ldapi_socket = ipaldap.realm_to_ldapi_uri(self.realm)
+        otpd_client_id = ahdapa_otpd.otpd_client_id(self.fqdn)
+        if self.otpd_public_key is None:
+            self._configure_otpd_client()
+        public_key = self.otpd_public_key
+        # Rollout: while Kerberos clients without DARC support remain, this
+        # host's ipa-otpd client may run plain RFC 8628.
+        darc_exempt = ('"{}"'.format(otpd_client_id)
+                       if darc_confirmation() == 'off' else '')
 
         sub_dict = dict(
             REALM=self.realm,
@@ -140,6 +172,9 @@ class AhdapaInstance(SimpleServiceInstance):
             SUFFIX=ipautil.realm_to_suffix(self.realm),
             HTTP_KEYTAB=paths.HTTP_KEYTAB,
             IDP_CLIENT_ID=idp_client_id(self.fqdn),
+            OTPD_CLIENT_ID=otpd_client_id,
+            OTPD_CLIENT_JWKS=ahdapa_otpd.jwks_toml(public_key),
+            DARC_EXEMPT_CLIENTS=darc_exempt,
         )
 
         os.makedirs(paths.AHDAPA_CONF_DIR, mode=0o755, exist_ok=True)
