@@ -13,6 +13,7 @@ from ipaplatform import services
 from ipaplatform.paths import paths
 from ipaplatform.tasks import tasks
 from ipaserver.install.service import SimpleServiceInstance
+from ipaserver.install import ahdapa_otpd
 from ipaserver.install import sysupgrade
 from ipapython import ipautil
 from ipapython import ipaldap
@@ -53,6 +54,7 @@ class AhdapaInstance(SimpleServiceInstance):
         self.domain = None
         self.admin_principal = None
         self.admin_password = None
+        self.otpd_public_key = None
 
     def configure_instance(self, realm, host_name, domain,
                            ldap_suffix=None,
@@ -69,6 +71,8 @@ class AhdapaInstance(SimpleServiceInstance):
                   self._enable_delegation)
         self.step("granting ahdapa service role membership",
                   self._grant_role_membership)
+        self.step("creating ipa-otpd client key for ahdapa",
+                  self._configure_otpd_client)
         self.step("configuring ahdapa",
                   self._configure_ahdapa)
         self.step("configuring gssproxy for ahdapa",
@@ -115,6 +119,10 @@ class AhdapaInstance(SimpleServiceInstance):
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
+
+    def _configure_otpd_client(self):
+        """Key pair for ipa-otpd's private_key_jwt client at ahdapa."""
+        self.otpd_public_key = ahdapa_otpd.ensure_credential(self.fqdn)
 
     def _configure_ahdapa(self):
         ahdapa_pw = _get_ahdapa_user()
@@ -281,6 +289,8 @@ class AhdapaInstance(SimpleServiceInstance):
                 ipautil.remove_file(entry.path)
 
         tasks.remove_service_protect_system_dropin("ahdapa.service")
+        ahdapa_otpd.remove_credential()
+
         sysupgrade.set_upgrade_state('ahdapa', 'installed', False)
 
     def upgrade_instance(self):
@@ -305,6 +315,7 @@ class AhdapaInstance(SimpleServiceInstance):
                 domain=self.domain,
             )
         else:
+            self._configure_otpd_client()
             self._configure_ahdapa()
             self._configure_gssproxy()
             self._configure_httpd_proxy()
