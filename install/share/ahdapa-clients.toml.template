@@ -17,3 +17,17 @@ redirect_uris              = [
 # users against its own backend, not a third party requesting delegated
 # access, so there is nothing for the user to meaningfully consent to.
 skip_consent                = true
+
+# ipa-otpd on this KDC host: the DARC client for Kerberos IdP
+# pre-authentication (PA-152). Confidential (private_key_jwt with a key
+# created by the installer in /var/lib/ipa/ipa-otpd), one client per KDC
+# host, allowed only the device grant and to assert krb5_tgt details, which
+# the verification page shows as "Asserted by <client_name>".
+[[client]]
+client_id                   = "$OTPD_CLIENT_ID"
+client_name                 = "$REALM KDC ($FQDN)"
+token_endpoint_auth_method  = "private_key_jwt"
+jwks                        = $OTPD_CLIENT_JWKS
+scopes                      = ["openid"]
+grant_types                 = ["urn:ietf:params:oauth:grant-type:device_code"]
+authorization_details_types = ["krb5_tgt"]
