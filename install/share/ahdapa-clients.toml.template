@@ -6,9 +6,10 @@ client_id                  = "$IDP_CLIENT_ID"
 client_name                = "FreeIPA Web UI"
 token_endpoint_auth_method = "none"
 scopes                     = ["openid", "profile", "krb5:ccache"]
-# The Web UI client is also used by ipa-otpd for the OAuth 2.0 Device
-# Authorization Grant flow (RFC 8628), hence the device_code grant type.
-grant_types                = ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code"]
+# Public client: no device_code grant. Anyone can use a public client_id,
+# so it must not be able to start device flows (consent phishing). ipa-otpd
+# uses its own confidential client below.
+grant_types                = ["authorization_code"]
 redirect_uris              = [
     "https://$FQDN/ipa/ui/",
     "https://$FQDN/ipa/modern-ui/",
