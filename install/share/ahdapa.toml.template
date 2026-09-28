@@ -6,7 +6,13 @@ issuer       = "https://$FQDN/idp"
 realm        = "$REALM"
 display_name = "$REALM Identity"
 listen       = "unix:$AHDAPA_SOCKET"
-auth_rate_limit = 20
+# Per source address, 5-minute window. ipa-otpd on this host reaches ahdapa
+# through httpd for every Kerberos IdP login (device authorization and token
+# polls), so the limit covers all IdP logins handled by this KDC. There is
+# no per-principal limit in ipa-otpd -- the principal in an unauthenticated
+# AS-REQ is not proof of who is asking -- what protects a user is that a
+# DARC flow does nothing until the approver acts on it, plus IPA lockout.
+auth_rate_limit = 300
 
 [db]
 url             = "sqlite://$AHDAPA_STATE_DIR/ahdapa.db"
