@@ -53,6 +53,22 @@ confirmation_exempt_clients = [$DARC_EXEMPT_CLIENTS]
 confirmation_code_length    = 6
 confirmation_charset        = "alphanumeric"
 
+# What a KDC host asserts about a Kerberos TGT request (RFC 9396). Only
+# clients listing the type in authorization_details_types (ipa-otpd) may
+# send it.
+[[authorization_details.types]]
+type_id     = "krb5_tgt"
+description = "Kerberos ticket-granting ticket"
+schema = { type = "object", required = ["realm", "principal"], additionalProperties = false, properties = { type = { const = "krb5_tgt" }, realm = { type = "string", pattern = "^[A-Z0-9.-]+$$" }, principal = { type = "string", maxLength = 255 }, armor = { enum = ["anonymous", "host"] }, client_host = { type = "string", pattern = "^[A-Za-z0-9./@-]+$$" }, client_addr = { type = "string", pattern = "^[0-9A-Fa-f.:]+$$" } } }
+
+[[authorization_details.rules]]
+name        = "krb5-tgt-$REALM"
+description = "Kerberos TGTs for this realm"
+type_id     = "krb5_tgt"
+conditions  = [
+  { field = { path = "$$.realm", operator = "Equals", value = "$REALM" } },
+]
+
 [gossip]
 ipa_topology               = true
 ipa_topology_interval_secs = 300
