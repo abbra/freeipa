@@ -42,6 +42,17 @@ refresh_token_ttl = 28800
 auth_code_ttl     = 60
 session_ttl       = 36000
 
+# DARC — device authorization with return confirmation. After the user
+# approves a Kerberos IdP login on the verification page, the page shows a
+# code the user types at the terminal; without it no TGT is issued. Set
+# ahdapa_darc_confirmation = off in /etc/ipa/default.conf (then run
+# ipa-server-upgrade) while Kerberos clients without DARC support remain.
+[device_flow]
+confirmation                = "required"
+confirmation_exempt_clients = [$DARC_EXEMPT_CLIENTS]
+confirmation_code_length    = 6
+confirmation_charset        = "alphanumeric"
+
 [gossip]
 ipa_topology               = true
 ipa_topology_interval_secs = 300
