@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 AHDAPA_USER = 'ahdapa'
 HBAC_RULE_NAME = 'IPA Web UI access'
 
-# /etc/ipa/default.conf [global] setting read by this installer.
+# /etc/ipa/default.conf [global] settings read by ipa-otpd (systemd
+# EnvironmentFile) and by this installer.
+OTPD_ISSUER_OPTION = 'ahdapa_issuer_url'
 DARC_OPTION = 'ahdapa_darc_confirmation'
 DARC_VALUES = ('required', 'off')
 
@@ -47,6 +49,24 @@ def _read_global_option(name):
     if parser.has_option('global', name):
         return parser.get('global', name).strip()
     return None
+
+
+def _set_global_options(options):
+    """Set [global] options in default.conf that are not set yet.
+
+    Returns True when the file changed.
+    """
+    parser = RawConfigParser()
+    parser.read(paths.IPA_DEFAULT_CONF)
+    changed = False
+    for name, value in options.items():
+        if not parser.has_option('global', name):
+            parser.set('global', name, value)
+            changed = True
+    if changed:
+        with open(paths.IPA_DEFAULT_CONF, 'w') as f:
+            parser.write(f)
+    return changed
 
 
 def darc_confirmation():
@@ -99,6 +119,8 @@ class AhdapaInstance(SimpleServiceInstance):
                   self._configure_otpd_client)
         self.step("configuring ahdapa",
                   self._configure_ahdapa)
+        self.step("routing Kerberos IdP logins through ahdapa",
+                  self._configure_otpd_routing)
         self.step("configuring gssproxy for ahdapa",
                   self._configure_gssproxy)
         self.step("configuring httpd proxy for ahdapa",
@@ -147,6 +169,21 @@ class AhdapaInstance(SimpleServiceInstance):
     def _configure_otpd_client(self):
         """Key pair for ipa-otpd's private_key_jwt client at ahdapa."""
         self.otpd_public_key = ahdapa_otpd.ensure_credential(self.fqdn)
+
+    def _configure_otpd_routing(self):
+        """Send Kerberos IdP logins (ipa-otpd) through ahdapa with DARC.
+
+        Only on a new installation: an existing deployment switches when
+        its external IdP registrations allow ahdapa's redirect URIs, by
+        setting ahdapa_issuer_url in default.conf.
+        """
+        changed = _set_global_options({
+            OTPD_ISSUER_OPTION: 'https://{}/idp'.format(self.fqdn),
+            DARC_OPTION: 'required',
+        })
+        if changed:
+            # ipa-otpd reads default.conf when the KDC starts it.
+            services.knownservices.krb5kdc.try_restart()
 
     def _configure_ahdapa(self):
         ahdapa_pw = _get_ahdapa_user()
