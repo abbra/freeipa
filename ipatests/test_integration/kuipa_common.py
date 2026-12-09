@@ -20,6 +20,13 @@ import pytest
 from ipatests.pytest_ipa.integration import tasks
 
 
+# A realm whose CA and service certificates are ML-DSA-65: a client that
+# cannot do ML-DSA in TLS (kuipa adopt in ipa-server-install) fails here.
+PQC_INSTALL_ARGS = ['--ca-key-type', 'mldsa:65',
+                    '--ca-signing-algorithm', 'ML-DSA-65',
+                    '--key-type-size', 'mldsa:65']
+
+
 def stage(name):
     """Make a classmethod run once per test class, and remember its outcome."""
     def decorate(func):

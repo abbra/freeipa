@@ -5,6 +5,7 @@ import re
 from ipapython import ipautil
 from ipatests.pytest_ipa.integration import tasks
 from ipatests.test_integration.base import IntegrationTest
+from ipatests.test_integration.kuipa_common import PQC_INSTALL_ARGS
 
 WORDS = '/root/kuipa-recovery-words'
 RECIPIENT = '/root/kuipa-recipient.json'
@@ -16,7 +17,8 @@ class TestKuipaSealedBackup(IntegrationTest):
 
     @classmethod
     def install(cls, mh):
-        tasks.install_master(cls.master, setup_dns=True)
+        tasks.install_master(cls.master, setup_dns=True,
+                             extra_args=PQC_INSTALL_ARGS)
 
     def test_sealed_backup_survives_reinstall_and_restore(self):
         master = self.master
@@ -74,7 +76,8 @@ class TestKuipaSealedBackup(IntegrationTest):
         # Total loss: the new install has its own ahdapa and akamu state,
         # which the restore replaces rather than mixes with.
         tasks.uninstall_master(master)
-        tasks.install_master(master, setup_dns=True)
+        tasks.install_master(master, setup_dns=True,
+                             extra_args=PQC_INSTALL_ARGS)
         master.run_command(
             ['ipa-restore', '-U', '-p', master.config.dirman_password,
              '--kuipa-realm', realm, '--kuipa-anchor', anchors[0],

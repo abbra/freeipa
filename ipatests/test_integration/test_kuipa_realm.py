@@ -8,9 +8,11 @@ test_kuipa_trust.py (trust) and test_kuipa_backup.py (it reinstalls the
 master) need their own deployments.
 """
 
+from ipaplatform.paths import paths
 from ipatests.pytest_ipa.integration import tasks
 from ipatests.test_integration.base import IntegrationTest
-from ipatests.test_integration.kuipa_common import KuipaStages
+from ipatests.test_integration.kuipa_common import (
+    PQC_INSTALL_ARGS, KuipaStages)
 from ipatests.test_integration.test_kuipa_cert_approval import (
     FIRST, SECOND, KuipaCertApprovalTests)
 from ipatests.test_integration.test_kuipa_clevis import KuipaClevisTests
@@ -38,7 +40,8 @@ class TestKuipaRealm(KuipaTpmServiceTests, KuipaClevisTests,
     @classmethod
     def install(cls, mh):
         master = cls.master
-        tasks.install_master(master, setup_dns=True)
+        tasks.install_master(master, setup_dns=True,
+                             extra_args=PQC_INSTALL_ARGS)
         master.run_command([
             'su', '-s', '/bin/sh', '-c',
             'test -r /etc/ipa/ca.crt && test -r /etc/ipa/ku/realm.json',
@@ -54,6 +57,16 @@ class TestKuipaRealm(KuipaTpmServiceTests, KuipaClevisTests,
         master.run_command(
             ['env', 'KRB5CCNAME=FILE:/tmp/appr2.ccache', 'kinit', 'appr2'],
             stdin_text='{0}\n{1}\n{1}\n'.format(FIRST, SECOND))
+
+    def test_ca_and_service_certs_are_ml_dsa_65(self):
+        """The CA is ML-DSA-65 and signs ML-DSA-65 service certificates."""
+        for cert in (paths.IPA_CA_CRT, paths.HTTPD_CERT_FILE):
+            text = self.master.run_command(
+                ['openssl', 'x509', '-noout', '-text', '-in', cert]
+            ).stdout_text
+            assert 'Signature Algorithm: ML-DSA-65' in text, cert
+            assert any('Public-Key' in line and 'ML-DSA-65' in line
+                       for line in text.splitlines()), cert
 
     @classmethod
     def uninstall(cls, mh):
