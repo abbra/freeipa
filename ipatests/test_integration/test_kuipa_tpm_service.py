@@ -11,7 +11,6 @@ its TPM away.
 See docs/DESIGN-ci-tpm-service.md in the kuipa repository.
 """
 
-import json
 import re
 import textwrap
 import time
@@ -210,7 +209,7 @@ class KuipaTpmServiceTests:
             cls.enroll(master, client)
 
         tasks.install_packages(c1, [
-            'nginx', 'akamu-client', 'certbot', 'python3-gssapi',
+            'nginx', 'akamu-client', 'python3-gssapi',
             'tpm2-tools', 'gssproxy',
         ])
         # gssproxy 0.9.3 has keytab_loader; abbra/pqc carries it
@@ -301,43 +300,32 @@ class KuipaTpmServiceTests:
     def issue_certificate(cls, master, client, key_exists=False):
         """Get a certificate for the client's HTTP service from Akamu.
 
-        certbot proves the host name over http-01 and authenticates to Akamu
-        with EAB credentials that the host gets with its keytab (SPNEGO).
-        The key and the request are made in tmpfs; the key goes to its sealed
-        place and nothing else keeps a copy. nginx is stopped: certbot needs
-        port 80, and the caller starts nginx again.
+        akamu-cli proves the host name over http-01 and authenticates to
+        Akamu with the host keytab (SPNEGO). certbot is not used: it cannot
+        handle the ML-DSA CA. The key is made in tmpfs; it goes
+        to its sealed place and nothing else keeps a copy. nginx is stopped:
+        the challenge needs port 80, and the caller starts nginx again.
         """
         work = '/run/kuipa-cert'
         client.run_command(['systemctl', 'stop', 'nginx.service'],
                            raiseonerr=False)
         client.run_command(['rm', '-rf', work])
         client.run_command(['install', '-d', '-m', '0700', work])
-        client.run_command([
-            'openssl', 'req', '-new', '-newkey', 'ec', '-pkeyopt',
-            'ec_paramgen_curve:P-256', '-nodes', '-keyout', work + '/key.pem',
-            '-out', work + '/req.csr', '-subj', '/CN=' + client.hostname,
-            '-addext', 'subjectAltName=DNS:' + client.hostname])
         client.run_command(['kinit', '-k', '-t', '/etc/krb5.keytab',
                             'host/{}'.format(client.hostname)])
-        eab = json.loads(client.run_command([
-            'curl', '-sS', '--cacert', '/etc/ipa/ca.crt', '--negotiate',
-            '-u', ':', 'https://{}/akamu/acme/eab'.format(master.hostname)
-        ]).stdout_text)
         # Akamu is served under /akamu; /acme is Dogtag's own responder
         issued = client.run_command([
-            'env', 'REQUESTS_CA_BUNDLE=/etc/ipa/ca.crt', 'certbot',
-            'certonly', '--standalone', '--non-interactive', '--agree-tos',
-            '--register-unsafely-without-email',
-            '--config-dir', work + '/etc', '--work-dir', work + '/work',
-            '--logs-dir', work + '/log',
+            'env', 'KRB5_CLIENT_KTNAME=/etc/krb5.keytab',
+            'akamu-cli', 'issue',
             '--server', 'https://{}/akamu/acme/directory'.format(
                 master.hostname),
-            # =value: a base64url key can start with a dash
-            '--eab-kid=' + eab['kid'],
-            '--eab-hmac-key=' + eab['hmac_key'],
-            '--csr', work + '/req.csr', '--cert-path', work + '/cert.pem',
-            '--chain-path', work + '/ca.pem',
-            '--fullchain-path', work + '/chain.pem'], raiseonerr=False)
+            '--server-ca', '/etc/ipa/ca.crt',
+            '--account-key', work + '/account.pem',
+            '--gssapi-keytab', '/etc/krb5.keytab',
+            '-d', client.hostname, '--cert-key', work + '/key.pem',
+            '--out', work + '/chain.pem',
+            '--challenge', 'http-01', '--http-port', '80'],
+            raiseonerr=False)
         assert issued.returncode == 0, issued.stdout_text + issued.stderr_text
         client.run_command(['install', '-m', '0644', work + '/chain.pem',
                             CERT])
