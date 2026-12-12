@@ -1,0 +1,12 @@
+#!/bin/sh
+# oddjob sends the arguments on standard input, one per line
+read -r days
+read -r two_way
+case $days in
+    ''|*[!0-9]*) echo "invalid number of days" >&2; exit 1 ;;
+esac
+case $two_way in
+    true) exec /usr/libexec/kuipad trust-invitation --days "$days" --two-way ;;
+    false) exec /usr/libexec/kuipad trust-invitation --days "$days" ;;
+    *) echo "invalid trust direction" >&2; exit 1 ;;
+esac

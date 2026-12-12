@@ -86,8 +86,8 @@ define(IPA_DATA_VERSION, 20100614120000)
 #                                                      #
 ########################################################
 define(IPA_API_VERSION_MAJOR, 2)
-# Last change: add kuipa seal, approval and trusted-owner commands
-define(IPA_API_VERSION_MINOR, 259)
+# Last change: add trust invitation and direction options
+define(IPA_API_VERSION_MINOR, 262)
 
 ########################################################
 # Following values are auto-generated from values above

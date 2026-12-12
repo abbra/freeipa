@@ -474,6 +474,7 @@ IPA API Commands
    trust_enable_agent.md
    trust_fetch_domains.md
    trust_find.md
+   trust_invite.md
    trust_mod.md
    trust_resolve.md
    trust_show.md

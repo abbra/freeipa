@@ -6457,13 +6457,17 @@ arg: Str('cn', cli_name='name')
 option: Str('version?')
 output: Output('result')
 command: trust_add/1
-args: 1,15,3
+args: 1,21,3
 arg: Str('cn', cli_name='realm')
 option: Str('addattr*', cli_name='addattr')
 option: Flag('all', autofill=True, cli_name='all', default=False)
 option: Int('base_id?', cli_name='base_id')
 option: Bool('bidirectional?', cli_name='two_way', default=False)
+option: Str('ca_chain?', cli_name='ca_chain')
 option: Bool('external?', cli_name='external', default=False)
+option: Password('kuipa_invitation?', cli_name='kuipa_invitation', confirm=False)
+option: Password('otp?', confirm=False)
+option: Bool('outbound?', default=False)
 option: Int('range_size?', cli_name='range_size')
 option: StrEnum('range_type?', cli_name='range_type', values=['ipa-ad-trust', 'ipa-ad-trust-posix'])
 option: Flag('raw', autofill=True, cli_name='raw', default=False)
@@ -6472,7 +6476,9 @@ option: Password('realm_passwd?', cli_name='password', confirm=False)
 option: Str('realm_server?', cli_name='server')
 option: Str('setattr*', cli_name='setattr')
 option: Password('trust_secret?', cli_name='trust_secret', confirm=False)
-option: StrEnum('trust_type', autofill=True, cli_name='type', default='ad', values=['ad'])
+option: StrEnum('trust_type?', autofill=True, cli_name='type', values=['ad', 'ipa'])
+option: Str('trusted_ranges*', cli_name='trusted_range')
+option: Str('trusted_sid?', cli_name='trusted_sid')
 option: Str('version?')
 output: Entry('result')
 output: Output('summary', type=[<type 'str'>, <type 'NoneType'>])
@@ -6525,6 +6531,13 @@ output: Output('count', type=[<type 'int'>])
 output: ListOfEntries('result')
 output: Output('summary', type=[<type 'str'>, <type 'NoneType'>])
 output: Output('truncated', type=[<type 'bool'>])
+command: trust_invite/1
+args: 0,3,2
+option: Bool('bidirectional?', cli_name='two_way', default=False)
+option: Int('days?', autofill=True, default=7)
+option: Str('version?')
+output: Output('invitation', type=[<type 'str'>])
+output: Output('summary', type=[<type 'str'>, <type 'NoneType'>])
 command: trust_mod/1
 args: 1,11,3
 arg: Str('cn', cli_name='realm')
@@ -7871,6 +7884,7 @@ default: trust_del/1
 default: trust_enable_agent/1
 default: trust_fetch_domains/1
 default: trust_find/1
+default: trust_invite/1
 default: trust_mod/1
 default: trust_resolve/1
 default: trust_show/1

@@ -298,8 +298,9 @@ manage_dirs_pattern(ipa_helper_t, ipa_var_run_t, ipa_var_run_t)
 manage_files_pattern(ipa_helper_t, ipa_var_run_t, ipa_var_run_t)
 files_pid_filetrans(ipa_helper_t, ipa_var_run_t, { dir file })
 
+manage_dirs_pattern(ipa_helper_t, ipa_tmp_t, ipa_tmp_t)
 manage_files_pattern(ipa_helper_t, ipa_tmp_t, ipa_tmp_t)
-files_tmp_filetrans(ipa_helper_t, ipa_tmp_t, { file })
+files_tmp_filetrans(ipa_helper_t, ipa_tmp_t, { dir file })
 
 kernel_read_system_state(ipa_helper_t)
 kernel_read_network_state(ipa_helper_t)
@@ -308,6 +309,10 @@ corenet_tcp_connect_ldap_port(ipa_helper_t)
 corenet_tcp_connect_smbd_port(ipa_helper_t)
 corenet_tcp_connect_http_port(ipa_helper_t)
 corenet_tcp_connect_kerberos_password_port(ipa_helper_t)
+
+optional_policy(`
+    kerberos_use(ipa_helper_t)
+')
 
 corecmd_exec_bin(ipa_helper_t)
 corecmd_exec_shell(ipa_helper_t)

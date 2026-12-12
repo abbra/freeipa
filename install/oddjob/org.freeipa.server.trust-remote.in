@@ -1,0 +1,10 @@
+#!/usr/bin/python3
+#
+# Copyright (C) 2026 FreeIPA Contributors see COPYING for license
+#
+
+import sys
+
+from ipaserver.trust_remote import main
+
+sys.exit(main())

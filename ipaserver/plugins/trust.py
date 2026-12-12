@@ -20,7 +20,11 @@
 
 import dbus
 import dbus.mainloop.glib
+import hashlib
+import json
 import logging
+import re
+import secrets
 
 
 from ipalib.messages import (
@@ -41,8 +45,12 @@ from .baseldap import (
 from .dns import dns_container_exists
 from ipaplatform.paths import paths
 from ipapython.dn import DN
+from ipapython.dnsutil import query_srv
 from ipapython.ipautil import realm_to_suffix
 from ipalib import api, Str, StrEnum, Password, Bool, _, ngettext, Int, Flag
+from ipalib import x509
+from ipalib.install import certstore
+from ipalib.util import create_https_connection
 from ipalib import Command
 from ipalib import errors
 from ipalib import messages
@@ -55,7 +63,9 @@ from ipaserver.dcerpc_common import (TRUST_ONEWAY,
                                      LSA_TRUST_ATTRIBUTE_NON_TRANSITIVE,
                                      trust_type_string,
                                      trust_direction_string,
-                                     trust_status_string)
+                                     trust_status_string,
+                                     ipatrust_encode_type)
+from ipaserver import ipa_trust_kdb
 from ipaserver.plugins.privilege import principal_has_privilege
 
 
@@ -179,6 +189,417 @@ _trust_type_option = StrEnum(
          autofill=True,
         )
 
+# trust-add has no default: the type is detected from the remote
+# deployment (see _resolve_trust_type) so that ipa trust-add works
+# the same way for both Active Directory and IPA targets
+_trust_add_type_option = StrEnum(
+    'trust_type?',
+    cli_name='type',
+    label=_('Trust type (ad for Active Directory, ipa for '
+            'another IPA deployment; detected automatically if '
+            'not specified)'),
+    values=('ad', 'ipa'),
+    default=None,
+    autofill=True,
+)
+
+
+def _resolve_trust_type(options, trusted_realm_domain, remote_is_ipa):
+    """Default or validate the --type option based on the detected
+    type of the remote deployment.
+
+    Mutates options['trust_type'] and returns the resolved value.
+    """
+    trust_type = options.get('trust_type')
+    if trust_type is None:
+        options['trust_type'] = 'ipa' if remote_is_ipa else 'ad'
+    elif remote_is_ipa and trust_type != 'ipa':
+        raise errors.ValidationError(
+            name='trust_type',
+            error=_('%s appears to be an IPA deployment, not Active '
+                    'Directory; use --type ipa')
+            % trusted_realm_domain)
+    elif not remote_is_ipa and trust_type == 'ipa':
+        raise errors.ValidationError(
+            name='trust_type',
+            error=_('%s does not appear to be an IPA deployment; use '
+                    '--type ad')
+            % trusted_realm_domain)
+    return options['trust_type']
+
+
+def _fetch_remote_ipa_ca_chain(server):
+    """Fetch the remote deployment's CA chain without TLS verification.
+
+    GETs the public ``/ipa/config/ca.crt`` endpoint (the same artifact
+    ipa-client-install downloads) over a connection that deliberately
+    does not verify the server certificate. This is the
+    trust-on-first-use step of the full-credentials IPA-to-IPA trust
+    flow: it only runs after verification against the local CA bundle
+    failed, and the fetched chain is only acted upon after the
+    caller's trust decision.
+    """
+    conn = None
+    try:
+        conn = create_https_connection(server, 443, no_verify=True)
+        conn.request('GET', '/ipa/config/ca.crt')
+        response = conn.getresponse()
+        if response.status != 200:
+            logger.warning(
+                'trust-add: %s /ipa/config/ca.crt returned HTTP %d',
+                server, response.status)
+            return None
+        return response.read()
+    except OSError as e:
+        logger.warning('trust-add: unable to fetch the CA chain of %s: %s',
+                       server, e)
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _discover_server(domain):
+    """A server of the IPA deployment of `domain`: the first of its LDAP
+    SRV records, else the name of the domain itself"""
+    try:
+        records = query_srv('_ldap._tcp.%s' % domain)
+    except Exception:  # pylint: disable=broad-except
+        records = []
+    if records:
+        return str(records[0].target).rstrip('.')
+    return domain
+
+
+def _prepare_remote_ca(server, remote_realm, ca_chain):
+    """The CA chain the API of the remote IPA deployment is reached with.
+
+    When a --ca-chain file is given, it is the trust anchor as-is (strict
+    mode): the TLS handshake itself rejects a server whose certificate does
+    not chain to it. Otherwise the chain is fetched from the remote's
+    public /ipa/config/ca.crt endpoint over an unverified connection and
+    imported into the local CA store (trust on first use). The chain
+    matters for what TLS trusts afterwards (e.g. PKINIT against the remote
+    KDC); the API session itself is independently bound to the remote
+    realm by GSSAPI authentication to its HTTP service principal with
+    mutual authentication, which a forged CA chain alone cannot reproduce.
+
+    Returns (the chain, PEM, imported certificates). The imported
+    certificates feed the command summary, so the administrator can
+    cross-check them out of band.
+    """
+    supplied = ca_chain is not None
+    try:
+        chain = ca_chain.encode('ascii') if supplied else \
+            _fetch_remote_ipa_ca_chain(server)
+    except UnicodeEncodeError as e:
+        raise errors.ValidationError(
+            name='ca_chain',
+            error=_('CA chain must be PEM-encoded ASCII')) from e
+    if chain is None:
+        raise errors.NetworkError(
+            uri='https://%s/ipa/config/ca.crt' % server,
+            error=_('Unable to fetch the CA chain'))
+    try:
+        certs = x509.load_certificate_list(chain)
+    except (ValueError, TypeError) as e:
+        raise errors.ValidationError(
+            name='ca_chain' if supplied else 'realm_server',
+            error=_('Cannot parse the CA chain: %s') % e)
+    if not certs:
+        raise errors.ValidationError(
+            name='ca_chain' if supplied else 'realm_server',
+            error=_('The CA chain contains no certificates'))
+    if supplied:
+        return ca_chain, []
+    # Make this deployment trust the chain persistently (trusted for
+    # general use and marked good for PKINIT/KDC validation)
+    ldap = api.Backend.ldap2
+    imported = []
+    for index, cert in enumerate(certs):
+        nickname = '%s IPA CA %d' % (remote_realm, index)
+        try:
+            certstore.put_ca_cert(
+                ldap, api.env.basedn, cert, nickname, trusted=True,
+                ext_key_usage={x509.EKU_PKINIT_KDC,
+                               x509.EKU_PKINIT_CLIENT_AUTH})
+        except errors.DuplicateEntry:
+            pass
+        imported.append(cert)
+    return chain.decode('ascii'), imported
+
+
+def domain_sid(trustconfig_show):
+    """The SID of a deployment's domain, None if it has no SID
+    configuration (ipa-adtrust-install not run).
+
+    :param trustconfig_show: the deployment's trustconfig-show command, as a
+        function of its options
+    """
+    try:
+        result = trustconfig_show(trust_type='ad')['result']
+    except errors.PublicError:
+        return None
+    sid = result.get('ipantsecurityidentifier')
+    if isinstance(sid, (list, tuple)):
+        sid = sid[0] if sid else None
+    return sid or None
+
+
+ID_RANGE_RE = re.compile(r'(?P<base>\d+):(?P<size>\d+)')
+# the largest POSIX ID is 2^32 - 2: 2^32 - 1 means "no ID"
+MAX_POSIX_ID = 2 ** 32 - 2
+
+
+def parse_id_range(text):
+    """(first ID, size) of an ID range written BASE:SIZE"""
+    match = ID_RANGE_RE.fullmatch(text)
+    if match is None:
+        raise errors.ValidationError(
+            name='trusted_ranges',
+            error=_('%s is not an ID range, BASE:SIZE') % text)
+    base, size = int(match.group('base')), int(match.group('size'))
+    if base < 1 or size < 1 or base + size - 1 > MAX_POSIX_ID:
+        raise errors.ValidationError(
+            name='trusted_ranges',
+            error=_('%s is not a range of POSIX IDs') % text)
+    return base, size
+
+
+def local_id_ranges(idrange_find):
+    """The local POSIX ID ranges of a deployment, as (first ID, size) pairs.
+
+    :param idrange_find: its idrange-find command, as a function of its
+        options
+    """
+    result = idrange_find(iparangetype='ipa-local', sizelimit=0)['result']
+    ranges = []
+    for entry in result:
+        base = entry.get('ipabaseid')
+        size = entry.get('ipaidrangesize')
+        if isinstance(base, (list, tuple)):
+            base = base[0]
+        if isinstance(size, (list, tuple)):
+            size = size[0]
+        ranges.append((int(base), int(size)))
+    return sorted(ranges)
+
+
+def add_trusted_ipa_ranges(myapi, range_name, dom_sid, ranges):
+    """Add the ID ranges of a trusted IPA domain: its own POSIX ranges, so
+    its users keep the IDs they have. The first range has `range_name`, the
+    others the number after it."""
+    for index, (base, size) in enumerate(ranges):
+        name = range_name if index == 0 else '%s_%d' % (
+            range_name, index + 1)
+        myapi.Command['idrange_add'](
+            name,
+            ipabaseid=base,
+            ipaidrangesize=size,
+            ipabaserid=0,
+            iparangetype='ipa-ad-trust-posix',
+            ipanttrusteddomainsid=dom_sid)
+
+
+def run_trust_remote(request):
+    """Run `request` in the oddjob helper of ipaserver.trust_remote, which
+    acts on the other IPA deployment as its administrator"""
+    stdout = oddjob_call('org.freeipa.server', 'trust_remote',
+                         json.dumps(request))
+    try:
+        answer = json.loads(stdout)
+    except ValueError:
+        raise errors.ExecutionError(
+            message=_('Unable to run a command of %s') % request['domain'])
+    error = answer.get('error')
+    if error:
+        if error['type'] == 'AuthenticationError':
+            raise errors.ValidationError(
+                name='realm_admin',
+                error=_('Unable to authenticate to %(domain)s as '
+                        '%(admin)s: %(error)s') % dict(
+                            domain=request['domain'],
+                            admin=request['admin'],
+                            error=error['message']))
+        raise errors.ExecutionError(
+            message=_('%(domain)s: %(type)s: %(error)s') % dict(
+                domain=request['domain'], type=error['type'],
+                error=error['message']))
+    return answer
+
+
+def _otp_cleanup_error(error, remote_domain, local_domain):
+    return errors.ExecutionError(
+        message=_(
+            'Trust setup failed: %(error)s. The remote trust may '
+            'remain on %(remote)s. On that deployment, inspect the trust '
+            'with "ipa trust-show %(local)s"; if it is safe to remove, run '
+            '"ipa trust-del %(local)s". This also removes any pre-existing '
+            'trust for that domain.'
+        ) % dict(error=str(error), remote=remote_domain, local=local_domain))
+
+
+def configure_remote_ipa_half(remote_domain, realm_server, realm_admin,
+                              realm_passwd, local_domain, local_server,
+                              trust_secret, bidirectional,
+                              ca_chain=None, local_half=None,
+                              local_sid=None, local_ranges=(), otp=None):
+    """Configure the other IPA deployment's own half of the trust.
+
+    Authenticates to the remote deployment's IPA API as the given
+    administrator and runs a local-only trust_add there with the same
+    shared secret as our half. This creates on the remote side the
+    trust object, the cross-realm principal and the ID range that
+    maps our deployment's users and groups.
+
+    The remote deployment's CA is not trusted locally yet, so the API
+    connection is anchored on its chain (see _prepare_remote_ca): the
+    --ca-chain file when given, otherwise the chain fetched from the
+    remote's public /ipa/config/ca.crt endpoint and imported into the
+    local CA store (trust on first use).
+
+    The KDCs of both deployments check the PAC of a cross-realm ticket
+    against the SID of the domain that issued it, so each half needs the
+    SID of the other domain, and each needs the POSIX ID ranges of the
+    other deployment to make the range of its users. `local_half`, when
+    given, is called with the remote domain's SID and ranges; with OTP it
+    runs after the remote half so that the code is used only once.
+    `local_sid` and `local_ranges` are ours, for the remote half.
+
+    Returns the list of CA certificates imported from the remote
+    deployment (empty when --ca-chain was given or the remote chain
+    was already trusted locally).
+    """
+    server = realm_server or _discover_server(remote_domain)
+    cacert, imported = _prepare_remote_ca(
+        server, remote_domain.upper(), ca_chain)
+    request = dict(
+        domain=remote_domain, server=realm_server, api_server=server,
+        admin=realm_admin,
+        password=realm_passwd, cacert=cacert, local_domain=local_domain,
+        local_server=local_server, trust_secret=trust_secret,
+        bidirectional=bool(bidirectional))
+    if otp is not None:
+        try:
+            info = run_trust_remote(dict(
+                request, action='establish', otp=otp, trusted_sid=local_sid,
+                trusted_ranges=['%d:%d' % r for r in local_ranges]))
+        except Exception as e:
+            raise _otp_cleanup_error(e, remote_domain, local_domain) from e
+        if local_half is not None:
+            try:
+                local_half(info['sid'], [tuple(r) for r in info['ranges']])
+            except Exception as e:
+                raise _otp_cleanup_error(e, remote_domain, local_domain) from e
+        return imported
+    if local_half is not None:
+        info = run_trust_remote(dict(request, action='info'))
+        remote_sid = info['sid']
+        remote_direction = info.get('direction')
+        expected_direction = (
+            TRUST_BIDIRECTIONAL if bidirectional
+            else ipa_trust_kdb.LSA_TRUST_DIRECTION_OUTBOUND)
+        if (remote_direction is not None
+                and remote_direction != expected_direction):
+            raise errors.ValidationError(
+                name='trust direction',
+                error=_('Delete the existing remote trust before changing '
+                        'its direction'))
+        if remote_sid is None:
+            raise errors.ValidationError(
+                name='realm_server',
+                error=_('%s has no domain SID: run '
+                        'ipa-adtrust-install there first')
+                % remote_domain)
+        local_half(remote_sid, [tuple(r) for r in info['ranges']])
+    run_trust_remote(dict(
+        request, action='trust_add', trusted_sid=local_sid,
+        trusted_ranges=['%d:%d' % r for r in local_ranges]))
+    return imported
+
+
+# Trust invitations are issued and used by kuipad, which runs the exchange
+# with the other deployment's kuipad (kuipa DESIGN.md, "Establishing the
+# trust"). The API worker cannot open the daemon's key ring, so it calls
+# the oddjob helpers, which run kuipad as root.
+KUIPA_INVITATION_RE = re.compile(
+    r'ipa-ku-trust1:(?P<realm>[A-Za-z0-9._-]+):[A-Za-z0-9_-]+:[23]:'
+    r'[A-Za-z0-9_-]+')
+KUIPA_SERVER_RE = re.compile(r'[A-Za-z0-9._-]+')
+# establishing a trust makes network requests to the other deployment
+ODDJOB_TIMEOUT = 120
+
+
+def oddjob_call(service, method, *args):
+    """Run a method of an oddjob service, return its standard output.
+
+    oddjob takes its arguments as strings, and the helpers read them from
+    standard input, so that secrets are in no process list.
+    """
+    try:
+        # private: SystemBus() is process-wide, see kuipa_enrollment_string
+        bus = dbus.SystemBus(private=True)
+        try:
+            obj = bus.get_object(service, '/')
+            iface = dbus.Interface(obj, service)
+            ret, stdout, stderr = getattr(iface, method)(
+                *map(str, args), timeout=ODDJOB_TIMEOUT)
+        finally:
+            bus.close()
+    except dbus.DBusException as e:
+        raise errors.ExecutionError(
+            message=_('Unable to reach %(service)s on this server: %(error)s')
+            % dict(service=service, error=e))
+    if ret != 0:
+        raise errors.ExecutionError(
+            message=_('%(service)s %(method)s failed: %(error)s') % dict(
+                service=service, method=method,
+                error=str(stderr).strip() or ret))
+    return str(stdout).strip()
+
+
+def kuipa_oddjob(method, *args):
+    """Run an org.freeipa.kuipa oddjob helper, return its standard output"""
+    return oddjob_call('org.freeipa.kuipa', method, *args)
+
+
+def kuipa_establish_trust(invitation, server, bidirectional=False):
+    """Have kuipad establish the trust offered by the invitation."""
+    kuipa_oddjob('kuipa_establish_trust', invitation, server,
+                 'true' if bidirectional else 'false')
+
+
+def _validate_kuipa_invitation(domain, **options):
+    """Check the --kuipa-invitation form of trust-add"""
+    if options.get('trust_type') not in (None, 'ipa'):
+        raise errors.ValidationError(
+            name='kuipa_invitation',
+            error=_('Invitations are only for trusts to IPA deployments '
+                    '(--type ipa)'))
+    for name in ('realm_admin', 'realm_passwd', 'otp', 'trust_secret',
+                 'ca_chain'):
+        if options.get(name):
+            raise errors.ValidationError(
+                name=name,
+                error=_('Cannot be combined with --kuipa-invitation'))
+    server = options.get('realm_server')
+    if not server or not KUIPA_SERVER_RE.fullmatch(server):
+        raise errors.ValidationError(
+            name='realm_server',
+            error=_('A server of the trusted deployment is required with '
+                    '--kuipa-invitation'))
+    match = KUIPA_INVITATION_RE.fullmatch(options['kuipa_invitation'])
+    if match is None:
+        raise errors.ValidationError(
+            name='kuipa_invitation', error=_('Not a trust invitation'))
+    if match.group('realm') != domain.upper():
+        raise errors.ValidationError(
+            name='kuipa_invitation',
+            error=_('The invitation is from realm %(realm)s, not from the '
+                    'realm of domain %(domain)s') % dict(
+                        realm=match.group('realm'), domain=domain))
+
+
 DEFAULT_RANGE_SIZE = 200000
 
 DBUS_IFACE_TRUST = 'com.redhat.idm.trust'
@@ -190,7 +611,9 @@ CRED_STYLE_KERBEROS = 2
 def make_trust_dn(env, trust_type, dn):
     assert isinstance(dn, DN)
     if trust_type:
-        container_dn = DN(('cn', trust_type), env.container_trusts, env.basedn)
+        # Trusts of every type, AD and IPA, live in cn=ad: SSSD only looks
+        # there for trusted domain objects.
+        container_dn = DN(env.container_adtrusts, env.basedn)
         return DN(dn, container_dn)
     return dn
 
@@ -310,7 +733,9 @@ def add_range(myapi, trustinstance, range_name, dom_sid, *keys, **options):
     information contained in the Active Directory.
 
     If that was not successful, we go for our usual defaults (random base,
-    range size 200 000, ipa-ad-trust range type).
+    range size 200 000, ipa-ad-trust range type). IPA-to-IPA trusts
+    always use the ipa-ad-trust-posix range type and skip the AD
+    discovery step.
 
     Any of these can be overridden by passing appropriate CLI options
     to the trust-add command.
@@ -322,9 +747,14 @@ def add_range(myapi, trustinstance, range_name, dom_sid, *keys, **options):
 
     # First, get information about ID space from AD
     # However, we skip this step if other than ipa-ad-trust-posix
-    # range type is enforced
+    # range type is enforced, or if this is an IPA-to-IPA trust where
+    # the msSFU30DomainInfo object does not exist in the target
+    # deployment to begin with
 
-    if options.get('range_type', None) in (None, 'ipa-ad-trust-posix'):
+    is_ipa_trust = options.get('trust_type') == 'ipa'
+    explicit_range_type = options.get('range_type')
+    if not is_ipa_trust and \
+            explicit_range_type in (None, 'ipa-ad-trust-posix'):
 
         # Get the base dn
         domain = keys[-1]
@@ -390,6 +820,11 @@ def add_range(myapi, trustinstance, range_name, dom_sid, *keys, **options):
     # Second, options given via the CLI options take precedence to discovery
     if options.get('range_type', None):
         range_type = options.get('range_type', None)
+    elif options.get('trust_type') == 'ipa':
+        # IPA-to-IPA trusts use POSIX ID ranges so that the trusted
+        # deployment's users and groups resolve consistently on both
+        # sides of the trust
+        range_type = 'ipa-ad-trust-posix'
     elif not range_type:
         range_type = 'ipa-ad-trust'
 
@@ -402,20 +837,26 @@ def add_range(myapi, trustinstance, range_name, dom_sid, *keys, **options):
         base_id = options.get('base_id', None)
     elif not base_id:
         # Generate random base_id if not discovered nor given via CLI
+        # IPA-to-IPA trusts have no domain SID, use the domain name as
+        # the seed in that case
+        seed = dom_sid if dom_sid is not None else keys[-1]
+        if not isinstance(seed, bytes):
+            seed = seed.encode('utf-8')
         base_id = DEFAULT_RANGE_SIZE + (
             pysss_murmur.murmurhash3(
-                dom_sid,
-                len(dom_sid), 0xdeadbeef
+                seed,
+                len(seed), 0xdeadbeef
             ) % 10000
         ) * DEFAULT_RANGE_SIZE
 
     # Finally, add new ID range
-    myapi.Command['idrange_add'](range_name,
-                                 ipabaseid=base_id,
-                                 ipaidrangesize=range_size,
-                                 ipabaserid=0,
-                                 iparangetype=range_type,
-                                 ipanttrusteddomainsid=dom_sid)
+    idrange_args = dict(ipabaseid=base_id,
+                        ipaidrangesize=range_size,
+                        ipabaserid=0,
+                        iparangetype=range_type)
+    if dom_sid is not None:
+        idrange_args['ipanttrusteddomainsid'] = dom_sid
+    myapi.Command['idrange_add'](range_name, **idrange_args)
 
     # Return the values that were generated inside this function
     return range_type, range_size, base_id
@@ -488,13 +929,15 @@ class trust(LDAPObject):
     object_name = _('trust')
     object_name_plural = _('trusts')
     object_class = ['ipaNTTrustedDomain', 'ipaIDObject']
+    possible_objectclasses = ['ipaTrustObject']
     default_attributes = ['cn', 'ipantflatname', 'ipanttrusteddomainsid',
                           'ipanttrusttype', 'ipanttrustattributes',
                           'ipanttrustdirection', 'ipanttrustpartner',
                           'ipanttrustforesttrustinfo',
                           'ipanttrustposixoffset',
                           'ipantsupportedencryptiontypes',
-                          'ipantadditionalsuffixes']
+                          'ipantadditionalsuffixes',
+                          'ipapartnertrusttype']
     search_display_attributes = ['cn', 'ipantflatname',
                                  'ipanttrusteddomainsid', 'ipanttrusttype',
                                  'ipanttrustattributes',
@@ -513,6 +956,7 @@ class trust(LDAPObject):
                 'ipanttrusteddomainsid', 'ipanttrustpartner',
                 'ipantsidblacklistincoming', 'ipantsidblacklistoutgoing',
                 'ipanttrustdirection', 'ipantadditionalsuffixes',
+                'ipapartnertrusttype',
             },
         },
 
@@ -673,8 +1117,15 @@ class trust(LDAPObject):
                            self.api.env.basedn),
                 scope=ldap.SCOPE_ONELEVEL,
                 attrs_list=['cn'],
+                # trusts to other IPA deployments have no domain SID by design
                 filter='(&(ipaNTTrustPartner=*)'
-                       '(!(ipaNTSecurityIdentifier=*)))',
+                       '(!(ipaNTSecurityIdentifier=*))'
+                       '(!(|(ipaPartnerTrustType=%d)'
+                       '(ipaPartnerTrustType=%d)'
+                       '(ipaPartnerTrustType=%d))))' % (
+                           ipatrust_encode_type('ipa', 1),
+                           ipatrust_encode_type('ipa', 2),
+                           ipatrust_encode_type('ipa', 3)),
             )
         except errors.NotFound:
             pass
@@ -696,11 +1147,31 @@ This command establishes trust relationship to another domain
 which becomes 'trusted'. As result, users of the trusted domain
 may access resources of this domain.
 
-Only trusts to Active Directory domains are supported right now.
+Trusts to Active Directory domains as well as to other IPA
+deployments are supported. The type of the remote deployment is
+detected automatically, so --type is usually not required; specify
+it explicitly only if the automatic detection is not possible or
+you want to override it.
 
 The command can be safely run multiple times against the same domain,
 this will cause change to trust relationship credentials on both
 sides.
+
+When the trusted IPA administrator uses a one-time password, provide
+--otp and --ca-chain. Obtain and verify the remote CA chain in advance;
+it anchors secure Kerberos authentication to that deployment.
+
+A trust to another IPA deployment needs no credentials of that deployment
+when its administrator invites this one: they run ipa trust-invite there
+and give you the invitation, and you run
+  ipa trust-add DOMAIN --kuipa-invitation --server=SERVER
+on a server here, SERVER being a server of the other deployment. The
+kuipa daemons of both deployments then agree on the shared secret and
+record the requested trust direction, each in its own directory. To finish
+the trust in the deployment that issued the invitation, its administrator runs
+  ipa trust-add DOMAIN --type ipa
+which only sets the ID range of the users of the trusted domain; it does
+not change the trust secret when no credentials or secret are given.
 
 Note that if the command was previously run with a specific range type,
 or with automatic detection of the range type, and you want to configure a
@@ -715,21 +1186,50 @@ ipa idrange-del before retrying the command with the desired range type.
                   }
 
     takes_options = LDAPCreate.takes_options + (
-        _trust_type_option,
+        _trust_add_type_option,
         Str('realm_admin?',
             cli_name='admin',
-            label=_("Active Directory domain administrator"),
+            label=_("Trusted domain administrator"),
             ),
         Password('realm_passwd?',
                  cli_name='password',
-                 label=_("Active Directory domain administrator's password"),
+                 label=_("Trusted domain administrator's password"),
                  confirm=False,
                  ),
+        Password('otp?',
+                 label=_("Trusted domain administrator's one-time password"),
+                 confirm=False,
+                 ),
+        Str('ca_chain?',
+            cli_name='ca_chain',
+            noextrawhitespace=False,
+            label=_('PEM file with the CA chain of the trusted IPA '
+                    'deployment (only with --type ipa, --admin and '
+                    '--password)'),
+            ),
         Str('realm_server?',
             cli_name='server',
             label=_('Domain controller for the Active Directory domain '
-                    '(optional)'),
+                    'or a server of the IPA deployment (required with '
+                    '--kuipa-invitation, optional otherwise)'),
             ),
+        Str('trusted_sid?',
+            cli_name='trusted_sid',
+            label=_('SID of the trusted IPA domain (with --type ipa and '
+                    '--trust-secret)'),
+            ),
+        Str('trusted_ranges*',
+            cli_name='trusted_range',
+            label=_('POSIX ID range of the trusted IPA domain, BASE:SIZE, '
+                    'which is made the range of its users (with --type ipa '
+                    'and --trust-secret)'),
+            ),
+        Password('kuipa_invitation?',
+                 cli_name='kuipa_invitation',
+                 label=_('Trust invitation issued by the trusted IPA '
+                         'deployment with ipa trust-invite'),
+                 confirm=False,
+                 ),
         Password('trust_secret?',
                  cli_name='trust_secret',
                  label=_('Shared secret for the trust'),
@@ -758,6 +1258,12 @@ ipa idrange-del before retrying the command with the desired range type.
                     'inbound one-way only.')),
              default=False,
              ),
+        Bool('outbound?',
+             label=_('Outbound one-way trust'),
+             doc=_('Establish the outbound half of an IPA trust with a '
+                   'shared secret.'),
+             default=False,
+             ),
         Bool('external?',
              label=_('External trust'),
              cli_name='external',
@@ -767,7 +1273,7 @@ ipa idrange-del before retrying the command with the desired range type.
              ),
     )
 
-    msg_summary = _('Added Active Directory trust for realm "%(value)s"')
+    msg_summary = _('Added trust for realm "%(value)s"')
     msg_summary_existing = _('Re-established trust to domain "%(value)s"')
 
     def _format_trust_attrs(self, result, **options):
@@ -790,6 +1296,18 @@ ipa idrange-del before retrying the command with the desired range type.
         result['result'].pop('ipanttrustauthincoming', None)
 
     def execute(self, *keys, **options):
+        try:
+            return self._execute(*keys, **options)
+        except Exception as e:
+            if getattr(context, 'otp_trust_remote', None):
+                remote, local = context.otp_trust_remote
+                raise _otp_cleanup_error(e, remote, local) from e
+            raise
+        finally:
+            if hasattr(context, 'otp_trust_remote'):
+                del context.otp_trust_remote
+
+    def _execute(self, *keys, **options):
         # the user must have the Replication Administrators privilege
         privilege = 'Replication Administrators'
         op_account = getattr(context, 'principal', None)
@@ -799,13 +1317,54 @@ ipa idrange-del before retrying the command with the desired range type.
 
         ldap = self.obj.backend
 
-        verify_samba_component_presence(ldap, self.api)
-
-        full_join = self.validate_options(*keys, **options)
+        full_join, options['trust_type'] = self.validate_options(
+            *keys, **options)
         old_range, range_name, dom_sid = self.validate_range(*keys, **options)
-        result = self.execute_ad(full_join, *keys, **options)
 
-        if not old_range:
+        # Dispatch to the correct trust establishing procedure
+        if options['trust_type'] == 'ad':
+            # The AD path relies on the local Samba/AD trust machinery
+            # (DCE RPC trust services, ipasam); the IPA-to-IPA path is
+            # native (ipaserver/ipa_trust_kdb.py) and never
+            # touches Samba
+            verify_samba_component_presence(ldap, self.api)
+            result = self.execute_ad(full_join, *keys, **options)
+        else:
+            result = self.execute_ipa(full_join, *keys, **options)
+
+        if dom_sid is None and options['trust_type'] == 'ipa':
+            # kuipad records the SID of the trusted domain, when it has one,
+            # in the TDO; the SID is what the range is tied to
+            try:
+                tdo = ldap.get_entry(self.obj.get_dn(keys[-1]),
+                                     ['ipanttrusteddomainsid'])
+                dom_sid = tdo.single_value.get('ipanttrusteddomainsid')
+            except errors.NotFound:
+                pass
+
+        discovered = result.pop('_ranges', [])
+        if options['trust_type'] == 'ipa' and not options.get('base_id'):
+            # the POSIX ranges of the trusted deployment, as given, as the
+            # other side told them, or as kuipa learned them
+            discovered = (
+                [parse_id_range(r) for r in options.get('trusted_ranges', ())]
+                or discovered
+                or kuipa_partner_ranges(ldap, keys[-1]))
+
+        if old_range:
+            pass
+        elif dom_sid is None:
+            # idrange-add takes a range of a trusted domain only with the
+            # domain's SID: the range of its users has to be created by
+            # other means.
+            add_message(
+                options['version'], result,
+                messages.ExternalCommandOutput(
+                    line=_('No ID range was created for %s: the trusted '
+                           'IPA domain has no known SID') % keys[-1]))
+        elif discovered:
+            add_trusted_ipa_ranges(self.api, range_name, dom_sid, discovered)
+        else:
             # Store the created range type, since for POSIX trusts no
             # ranges for the subdomains should be added, POSIX attributes
             # provide a global mapping across all subdomains
@@ -814,7 +1373,7 @@ ipa idrange-del before retrying the command with the desired range type.
                 *keys, **options
             )
 
-        attrs_list = self.obj.default_attributes
+        attrs_list = self.obj.default_attributes + ['objectclass']
         if options.get('all', False):
             attrs_list.append('*')
 
@@ -826,6 +1385,22 @@ ipa idrange-del before retrying the command with the desired range type.
         )
 
         result['result'] = entry_to_dict(trusts[0], **options)
+
+        direction = (TRUST_BIDIRECTIONAL if options.get('bidirectional')
+                     else TRUST_ONEWAY)
+        if options['trust_type'] == 'ipa':
+            direction = int(trusts[0].single_value['ipanttrustdirection'])
+        trusts[0]['ipapartnertrusttype'] = ipatrust_encode_type(
+            options['trust_type'], direction)
+        if 'ipatrustobject' not in [
+                oc.lower() for oc in trusts[0]['objectclass']]:
+            trusts[0]['objectclass'].append('ipatrustobject')
+        try:
+            ldap.update_entry(trusts[0])
+        except errors.EmptyModlist:
+            # kuipad recorded the trust with its type already set
+            pass
+        del trusts[0]['objectclass']
 
         # Fetch topology of the trust forest -- we need always to do it
         # for AD trusts, regardless of the type of idranges associated with it
@@ -880,22 +1455,122 @@ ipa idrange-del before retrying the command with the desired range type.
                 )
             )
 
-        if 'trust_type' not in options:
-            raise errors.RequirementError(name='trust_type')
-
-        if options['trust_type'] != 'ad':
-            raise errors.ValidationError(
-                name=_('trust type'),
-                error=_('only "ad" is supported')
-            )
-
-        # Detect IPA-AD domain clash
+        # Detect domain clash with the remote deployment
         if self.api.env.domain.lower() == trusted_realm_domain.lower():
             raise errors.ValidationError(
                 name=_('domain'),
-                error=_('Cannot establish a trust to AD deployed in the same '
-                        'domain as IPA. Such setup is not supported.')
+                error=_('Cannot establish a trust to a deployment in the '
+                        'same domain as IPA. Such setup is not supported.')
+            )
+
+        self.realm_server = options.get('realm_server')
+        self.realm_admin = options.get('realm_admin')
+        self.realm_passwd = options.get('realm_passwd')
+
+        if options.get('otp') is not None:
+            if (not options['otp'] or not self.realm_admin
+                    or not self.realm_passwd or options.get('trust_secret')
+                    or options.get('kuipa_invitation')
+                    or options.get('trusted_sid')
+                    or options.get('trusted_ranges')
+                    or options.get('outbound')
+                    or options.get('trust_type') == 'ad'):
+                raise errors.ValidationError(
+                    name='otp',
+                    error=_('OTP is only supported with IPA remote '
+                            'administrator credentials, without a shared '
+                            'secret, trusted SID or ranges, or invitation'))
+            if not options.get('ca_chain'):
+                raise errors.ValidationError(
+                    name='ca_chain',
+                    error=_('A trusted remote CA chain is required with '
+                            '--otp'))
+
+        # Resolve the trust type:
+        #
+        # 1. An explicit --type is accepted as given; the local half
+        #    of the trust does not require reaching the remote domain
+        #    and the IPA path does not require Samba at all.
+        # 2. Otherwise, probe the remote deployment's LDAP server to
+        #    detect whether it is another IPA deployment or an Active
+        #    Directory forest; the probe is plain LDAP and does not
+        #    require Samba.
+        # 3. If the probe is inconclusive, fall back to the Samba-based
+        #    remote discovery when Samba is available.
+        self.trustinstance = None
+        if options.get('kuipa_invitation'):
+            _validate_kuipa_invitation(trusted_realm_domain, **options)
+            options['trust_type'] = 'ipa'
+        if options.get('outbound') and (
+                options.get('trust_type') != 'ipa'
+                or not options.get('trust_secret')
+                or options.get('bidirectional')
+                or options.get('realm_admin')):
+            raise errors.ValidationError(
+                name='outbound',
+                error=_('Outbound is only supported for a one-way IPA trust '
+                        'with a shared secret'))
+        remote_is_ipa = None
+        if options.get('trust_type') is None:
+            remote_type = ipa_trust_kdb.probe_remote_realm(
+                trusted_realm_domain, self.realm_server)
+            if remote_type is not None:
+                remote_is_ipa = (remote_type == 'ipa')
+
+        if remote_is_ipa is None and options.get('trust_type') is None:
+            if options.get('otp') is not None:
+                raise errors.ValidationError(
+                    name='trust_type',
+                    error=_('Unable to detect the remote deployment type; '
+                            'specify --type ipa with --otp'))
+            self.trustinstance = ipaserver.dcerpc.TrustDomainJoins(self.api)
+            if not self.trustinstance.configured:
+                raise errors.NotFound(
+                    name=_('Trust setup'),
+                    reason=_(
+                        'Unable to determine the type of the remote '
+                        'deployment %s. Please specify it explicitly '
+                        'with the --type option (ad or ipa).'
+                    ) % trusted_realm_domain
                 )
+            self.trustinstance.populate_remote_domain(
+                trusted_realm_domain,
+                self.realm_server,
+                self.realm_admin,
+                self.realm_passwd)
+            remote_is_ipa = self.trustinstance.remote_domain.info.get(
+                'is_ipa', False)
+
+        if remote_is_ipa is not None:
+            _resolve_trust_type(options, trusted_realm_domain, remote_is_ipa)
+        else:
+            options['trust_type'] = options.get('trust_type')
+
+        if options.get('otp') is not None and options['trust_type'] != 'ipa':
+            raise errors.ValidationError(
+                name='otp', error=_('OTP is only supported for IPA trusts'))
+
+        # The AD path is Samba-based and needs the full information
+        # about the remote domain
+        if options['trust_type'] == 'ad':
+            if self.trustinstance is None:
+                self.trustinstance = ipaserver.dcerpc.TrustDomainJoins(
+                    self.api)
+                if not self.trustinstance.configured:
+                    raise errors.NotFound(
+                        name=_('AD Trust setup'),
+                        reason=_(
+                            'Cannot perform join operation without own '
+                            'domain configured. Make sure you have run '
+                            'ipa-adtrust-install on the IPA server first'
+                        )
+                    )
+            if self.trustinstance.remote_domain is None:
+                self.trustinstance.populate_remote_domain(
+                    trusted_realm_domain,
+                    self.realm_server,
+                    self.realm_admin,
+                    self.realm_passwd)
 
         # If domain name and realm does not match, IPA server is not be able
         # to establish trust with Active Directory.
@@ -911,17 +1586,6 @@ ipa idrange-del before retrying the command with the desired range type.
                         'domain name and the realm name of the IPA server '
                         'must match')
                 )
-
-        self.trustinstance = ipaserver.dcerpc.TrustDomainJoins(self.api)
-        if not self.trustinstance.configured:
-            raise errors.NotFound(
-                name=_('AD Trust setup'),
-                reason=_(
-                    'Cannot perform join operation without own domain '
-                    'configured. Make sure you have run ipa-adtrust-install '
-                    'on the IPA server first'
-                )
-            )
 
         # Obtain a list of IPA realm domains
         result = self.api.Command.realmdomains_show()['result']
@@ -939,10 +1603,6 @@ ipa idrange-del before retrying the command with the desired range type.
                     '"ipa realmdomains-mod --del-domain" command.'
                 ) % dict(domain=trusted_realm_domain)
             )
-
-        self.realm_server = options.get('realm_server')
-        self.realm_admin = options.get('realm_admin')
-        self.realm_passwd = options.get('realm_passwd')
 
         if self.realm_admin:
             names = self.realm_admin.split('@')
@@ -965,9 +1625,17 @@ ipa idrange-del before retrying the command with the desired range type.
                     name=_('AD Trust setup'),
                     error=_('Realm administrator password should be specified')
                 )
-            return True
 
-        return False
+            ca_chain = options.get('ca_chain')
+            if ca_chain is not None:
+                if options.get('trust_type') not in (None, 'ipa'):
+                    raise errors.ValidationError(
+                        name='ca_chain',
+                        error=_('The --ca-chain option is only supported '
+                                'for IPA-to-IPA trusts (--type ipa)'))
+            return True, options['trust_type']
+
+        return False, options['trust_type']
 
     def validate_range(self, *keys, **options):
         # If a range for this trusted domain already exists,
@@ -991,6 +1659,16 @@ ipa idrange-del before retrying the command with the desired range type.
                         'trust.'
                     ))
 
+        if options.get('trust_type') == 'ipa':
+            if range_type and range_type != 'ipa-ad-trust-posix':
+                raise errors.ValidationError(
+                    name=_('id range type'),
+                    error=_(
+                        'Only the ipa-ad-trust-posix is '
+                        'allowed values for --range-type when adding an IPA '
+                        'trust.'
+                    ))
+
         base_id = options.get('base_id')
         range_size = options.get('range_size')
 
@@ -1004,34 +1682,38 @@ ipa idrange-del before retrying the command with the desired range type.
                 )
             )
 
-        # If a range for this trusted domain already exists,
-        # domain SID must also match
-        self.trustinstance.populate_remote_domain(
-            keys[-1],
-            self.realm_server,
-            self.realm_admin,
-            self.realm_passwd
-        )
-
-        dom_sid = self.trustinstance.remote_domain.info.get('sid', None)
-        if dom_sid is None:
-            raise errors.RemoteRetrieveError(
-                reason=_('Unable to read domain information, check {}'
-                         ).format(paths.VAR_LOG_HTTPD_ERROR))
+        # AD trusts require the SID of the remote domain, the remote
+        # domain was already populated by validate_options. IPA-to-IPA
+        # trusts have no domain SID.
+        dom_sid = None
+        if self.trustinstance is not None:
+            if self.trustinstance.remote_domain is None:
+                self.trustinstance.populate_remote_domain(
+                    keys[-1],
+                    self.realm_server,
+                    self.realm_admin,
+                    self.realm_passwd
+                )
+            dom_sid = self.trustinstance.remote_domain.info.get('sid', None)
+            if dom_sid is None:
+                raise errors.RemoteRetrieveError(
+                    reason=_('Unable to read domain information, check {}'
+                             ).format(paths.VAR_LOG_HTTPD_ERROR))
 
         if old_range:
-            old_dom_sid = old_range['result']['ipanttrusteddomainsid'][0]
             old_range_type = old_range['result']['iparangetype'][0]
 
-            if old_dom_sid != dom_sid:
-                raise errors.ValidationError(
-                    name=_('range exists'),
-                    error=_(
-                        'ID range with the same name but different domain SID '
-                        'already exists. The ID range for the new trusted '
-                        'domain must be created manually.'
+            if dom_sid is not None:
+                old_dom_sid = old_range['result']['ipanttrusteddomainsid'][0]
+                if old_dom_sid != dom_sid:
+                    raise errors.ValidationError(
+                        name=_('range exists'),
+                        error=_(
+                            'ID range with the same name but different domain '
+                            'SID already exists. The ID range for the new '
+                            'trusted domain must be created manually.'
+                        )
                     )
-                )
 
             if range_type and range_type != old_range_type:
                 raise errors.ValidationError(
@@ -1159,12 +1841,254 @@ ipa idrange-del before retrying the command with the desired range type.
                 error=_('Not enough arguments specified to perform trust '
                         'setup'))
 
+    def execute_ipa(self, full_join, *keys, **options):
+        # Establish the local half of the IPA-to-IPA trust natively,
+        # without Samba: the trusted domain object, the set of
+        # cross-realm Kerberos principals and their keys, see
+        # ipaserver/ipa_trust_kdb.py. The remote deployment's
+        # own half is configured through its IPA API with the given
+        # administrator credentials instead of the DCE RPC trust
+        # services another IPA deployment does not provide.
+        domain = keys[-1]
+
+        # First see if the trust is already in place
+        try:
+            dn = self.obj.get_dn(domain)
+        except errors.NotFound:
+            dn = None
+
+        if options.get('kuipa_invitation'):
+            # kuipad here and kuipad of the other deployment derive the
+            # shared secret between them and record the trust on each side:
+            # the trusted domain object and the cross-realm principals,
+            # in the layout of ipa_trust_kdb.py. Nothing is left to do
+            # locally but the ID range.
+            kuipa_establish_trust(options['kuipa_invitation'],
+                                  options['realm_server'],
+                                  options.get('bidirectional', False))
+            try:
+                self.obj.get_dn(domain)
+            except errors.NotFound:
+                raise errors.ExecutionError(
+                    message=_('The trust was established, but the realm '
+                              'that issued the invitation does not '
+                              'advertise the domain %s') % domain)
+            return dict(value=pkey_to_value(domain, options), verified=True)
+
+        trust_secret = options.get('trust_secret')
+        if trust_secret is None and not full_join:
+            # Nothing to record: the other deployment's kuipad recorded
+            # the trust here when it was invited by ipa trust-invite;
+            # only the ID range and the trust type remain to be set.
+            if dn is None:
+                raise errors.ValidationError(
+                    name=_('IPA Trust setup'),
+                    error=_('Not enough arguments specified to perform '
+                            'trust setup: give the administrator '
+                            'credentials, a trust secret or an invitation'))
+            return dict(value=pkey_to_value(domain, options), verified=True)
+
+        # By default the trust is inbound one-way (the remote
+        # deployment trusts us), the same as for AD trusts
+        direction = (ipa_trust_kdb.LSA_TRUST_DIRECTION_OUTBOUND
+                     if options.get('outbound')
+                     else ipa_trust_kdb.LSA_TRUST_DIRECTION_INBOUND)
+        if options.get('bidirectional', False):
+            direction |= ipa_trust_kdb.LSA_TRUST_DIRECTION_OUTBOUND
+
+        # With the administrator credentials the secret is generated here
+        # and handed to the other deployment; --trust-secret gives it
+        if trust_secret is None:
+            trust_secret = secrets.token_urlsafe(32)
+
+        remote_ranges = []
+
+        def local_half(sid, ranges=()):
+            remote_ranges.extend(ranges)
+            ipa_trust_kdb.establish_ipa_trust(
+                self.api,
+                domain,
+                trust_secret,
+                direction,
+                external=bool(options.get('external', False)),
+                sid=sid)
+
+        if not full_join:
+            sid = options.get('trusted_sid')
+            if sid is not None and not ipa_trust_kdb.DOMAIN_SID_RE.fullmatch(
+                    sid):
+                raise errors.ValidationError(
+                    name='trusted_sid',
+                    error=_('Not the SID of a domain'))
+            local_half(sid)
+            # Shared-secret flow: only the local half is configured here,
+            # the other side receives the secret out of band
+            return dict(
+                value=pkey_to_value(domain, options),
+                verified=False
+            )
+
+        # Configure the remote deployment's own half of the trust
+        # (trust object, cross-realm principals and the ID range that
+        # maps our domain) through its own IPA API
+        imported_certs = configure_remote_ipa_half(
+            domain,
+            self.realm_server,
+            self.realm_admin,
+            self.realm_passwd,
+            self.api.env.domain,
+            self.api.env.host,
+            trust_secret,
+            bool(options.get('bidirectional', False)),
+            options.get('ca_chain'),
+            local_half=local_half,
+            local_sid=domain_sid(self.api.Command.trustconfig_show),
+            local_ranges=local_id_ranges(self.api.Command.idrange_find),
+            otp=options.get('otp'))
+        if options.get('otp') is not None:
+            context.otp_trust_remote = (domain, self.api.env.domain)
+
+        ret = dict(
+            value=pkey_to_value(domain, options),
+            verified=True,
+            # taken out again by execute(): the ranges of the other side
+            _ranges=remote_ranges
+        )
+        if imported_certs:
+            fingerprints = ', '.join(
+                hashlib.sha256(
+                    cert.public_bytes(x509.Encoding.DER)).hexdigest()
+                for cert in imported_certs)
+            ret['summary'] = (
+                _('Trusted CA chain of %(domain)s imported (%(count)d '
+                  'certificate(s), SHA-256 fingerprints: '
+                  '%(fingerprints)s). Run ipa-certupdate on every '
+                  'server, replica and enrolled client of this '
+                  'deployment so they trust %(domain)s KDC '
+                  'certificates.')
+                % dict(domain=domain, count=len(imported_certs),
+                       fingerprints=fingerprints))
+        elif dn:
+            ret['summary'] = self.msg_summary_existing % ret
+        return ret
+
+
+@register()
+class trust_invite(Command):
+    __doc__ = _('''
+    Invite another IPA deployment to establish a trust with this one.
+
+    The invitation is a one-time secret that is valid for the given number of
+    days. Give it to an administrator of the other deployment over a channel
+    you trust, as you would an enrollment string. They use it with
+    ipa trust-add --kuipa-invitation on a server of their deployment, which
+    needs no credentials of this one. By default the other deployment trusts
+    this one; use --two-way on both commands for a two-way trust. Run
+    ipa trust-add DOMAIN --type ipa here afterwards to set the ID range.
+
+    EXAMPLES:
+
+     Create an invitation for another IPA deployment, valid for two days:
+       ipa trust-invite --days=2
+    ''')
+
+    takes_options = (
+        Int('days?',
+            label=_('Days the invitation is valid'),
+            minvalue=1,
+            default=7,
+            autofill=True,
+            ),
+        Bool('bidirectional?',
+             label=_('Two-way trust'),
+             cli_name='two_way',
+             default=False,
+             ),
+    )
+    has_output = (
+        output.summary,
+        output.Output('invitation', str, _('Trust invitation')),
+    )
+
+    def execute(self, **options):
+        privilege = 'Replication Administrators'
+        op_account = getattr(context, 'principal', None)
+        if not principal_has_privilege(self.api, op_account, privilege):
+            raise errors.ACIError(
+                info=_("not allowed to invite a trust"))
+        days = options['days']
+        invitation = kuipa_oddjob(
+            'kuipa_trust_invitation', days,
+            'true' if options.get('bidirectional') else 'false')
+        if not KUIPA_INVITATION_RE.fullmatch(invitation):
+            raise errors.ExecutionError(
+                message=_('kuipa returned something that is not a trust '
+                          'invitation'))
+        return dict(
+            summary=ngettext(
+                'Trust invitation, valid for %(count)d day',
+                'Trust invitation, valid for %(count)d days', days
+            ) % dict(count=days),
+            invitation=invitation)
+
+
+def kuipa_partner_ranges(ldap, domain):
+    """The POSIX ID ranges the kuipa partner `domain` advertised, as
+    (first ID, size) pairs; none without kuipa, a partner or ranges"""
+    dn = DN(('cn', 'trusts'), ('cn', 'kuipa'), ('cn', 'etc'),
+            api.env.basedn)
+    try:
+        entry = ldap.get_entry(dn, ['ipakutrustedrealm'])
+    except errors.NotFound:
+        return []
+    for value in entry.get('ipakutrustedrealm', []):
+        try:
+            partner = json.loads(value)
+            if partner['domain'].lower() != domain.lower():
+                continue
+            return [(int(r['base']), int(r['size']))
+                    for r in partner.get('ranges', [])]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return []
+
+
+def forget_kuipa_partner(ldap, domain):
+    """Stop kuipa from advertising a trust that no longer exists.
+
+    kuipa keeps a description of every partner next to the trusted domain
+    object it records; hosts install the realm of each one at their next
+    kuipa trusted-realms. Nothing to do without kuipa or without a partner.
+    """
+    dn = DN(('cn', 'trusts'), ('cn', 'kuipa'), ('cn', 'etc'),
+            api.env.basedn)
+    try:
+        entry = ldap.get_entry(dn, ['ipakutrustedrealm'])
+    except errors.NotFound:
+        return
+    values = list(entry.get('ipakutrustedrealm', []))
+
+    def is_partner(value):
+        try:
+            return json.loads(value)['domain'].lower() == domain.lower()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    keep = [value for value in values if not is_partner(value)]
+    if len(keep) != len(values):
+        entry['ipakutrustedrealm'] = keep
+        ldap.update_entry(entry)
+
 
 @register()
 class trust_del(LDAPDelete):
     __doc__ = _('Delete a trust.')
 
     msg_summary = _('Deleted trust "%(value)s"')
+
+    def post_callback(self, ldap, dn, *keys, **options):
+        forget_kuipa_partner(ldap, keys[-1])
+        return True
 
 
 @register()

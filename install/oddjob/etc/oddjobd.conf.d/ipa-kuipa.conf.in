@@ -11,6 +11,18 @@
                   prepend_user_name="no"
                   argument_passing_method="cmdline"/>
         </method>
+        <method name="kuipa_trust_invitation">
+          <helper exec="@ODDJOBDIR@/org.freeipa.kuipa-trust-invitation"
+                  arguments="2"
+                  prepend_user_name="no"
+                  argument_passing_method="stdin"/>
+        </method>
+        <method name="kuipa_establish_trust">
+          <helper exec="@ODDJOBDIR@/org.freeipa.kuipa-establish-trust"
+                  arguments="3"
+                  prepend_user_name="no"
+                  argument_passing_method="stdin"/>
+        </method>
       </interface>
     </object>
   </service>

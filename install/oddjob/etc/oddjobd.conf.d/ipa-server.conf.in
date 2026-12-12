@@ -17,6 +17,12 @@
                   prepend_user_name="no"
                   argument_passing_method="cmdline"/>
         </method>
+        <method name="trust_remote">
+          <helper exec="@ODDJOBDIR@/org.freeipa.server.trust-remote"
+                  arguments="1"
+                  prepend_user_name="no"
+                  argument_passing_method="stdin"/>
+        </method>
         <method name="config_enable_sid">
           <helper exec="@ODDJOBDIR@/org.freeipa.server.config-enable-sid"
                   arguments="10"

@@ -1741,8 +1741,11 @@ fi
 %dir %{_libexecdir}/ipa/oddjob
 %attr(0755,root,root) %{_libexecdir}/ipa/oddjob/org.freeipa.server.conncheck
 %attr(0755,root,root) %{_libexecdir}/ipa/oddjob/org.freeipa.server.trust-enable-agent
+%attr(0755,root,root) %{_libexecdir}/ipa/oddjob/org.freeipa.server.trust-remote
 %attr(0755,root,root) %{_libexecdir}/ipa/oddjob/org.freeipa.server.config-enable-sid
 %attr(0755,root,root) %{_libexecdir}/ipa/oddjob/org.freeipa.kuipa-enrollment-string
+%attr(0755,root,root) %{_libexecdir}/ipa/oddjob/org.freeipa.kuipa-trust-invitation
+%attr(0755,root,root) %{_libexecdir}/ipa/oddjob/org.freeipa.kuipa-establish-trust
 %config(noreplace) %{_sysconfdir}/dbus-1/system.d/org.freeipa.server.conf
 %config(noreplace) %{_sysconfdir}/oddjobd.conf.d/ipa-server.conf
 %config(noreplace) %{_sysconfdir}/dbus-1/system.d/org.freeipa.kuipa.conf

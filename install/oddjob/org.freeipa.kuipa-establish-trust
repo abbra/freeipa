@@ -1,0 +1,23 @@
+#!/bin/sh
+# oddjob sends the arguments on standard input, one per line: the invitation
+# stays out of the command line, where every user could read it
+read -r invitation
+read -r server
+read -r two_way
+case $invitation in
+    ipa-ku-trust1:*:*:[23]:*) ;;
+    *) echo "not a trust invitation" >&2; exit 1 ;;
+esac
+case $invitation$server in
+    ''|*[!A-Za-z0-9:._-]*) echo "invalid argument" >&2; exit 1 ;;
+esac
+case $server in
+    '') echo "no server given" >&2; exit 1 ;;
+esac
+case $two_way in
+    true) set -- --two-way ;;
+    false) set -- ;;
+    *) echo "invalid trust direction" >&2; exit 1 ;;
+esac
+printf '%s\n' "$invitation" |
+    /usr/libexec/kuipad establish-trust --invitation-file - --server "$server" "$@"
