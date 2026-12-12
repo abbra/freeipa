@@ -34,7 +34,8 @@ def remote(monkeypatch, tmp_path):
                    api_server='ipa.remote.test', admin='admin',
                    password='password', otp='123456', cacert='remote CA',
                    local_domain='local.test', local_server='ipa.local.test',
-                   trust_secret='shared-secret', bidirectional=False,
+                   local_ca_chain='local CA', trust_secret='shared-secret',
+                   bidirectional=False,
                    trusted_sid='S-1-5-21-1-2-3',
                    trusted_ranges=['1000:2000'])
     return request, client, armor, password
@@ -42,6 +43,8 @@ def remote(monkeypatch, tmp_path):
 
 def responses(direction=None, sid='S-1-5-21-4-5-6'):
     def forward(command, *args, **kwargs):
+        if command == 'domainlevel_get':
+            return {'result': 2}
         if command == 'trust_show':
             if direction is None:
                 raise errors.NotFound(reason='not found')
@@ -78,11 +81,15 @@ def test_establish_authenticates_once_and_writes_after_metadata(
         ccache_name=mock.ANY, armor_ccache_name=armor.call_args.args[0])
     assert password.call_args.kwargs['ccache_name'] != armor.call_args.args[0]
     assert result == {'sid': 'S-1-5-21-4-5-6',
-                      'ranges': [[10000, 2000]], 'direction': 2}
+                      'ranges': [[10000, 2000]], 'direction': 2,
+                      'domain_level': 2}
     assert [c.args[0] for c in client.forward.call_args_list] == [
-        'trust_show', 'trustconfig_show', 'idrange_find', 'trust_add']
+        'domainlevel_get', 'trust_show', 'trustconfig_show', 'idrange_find',
+        'trust_add']
     options = client.forward.call_args.kwargs
     assert options['outbound'] is True
+    assert options['ca_chain'] == 'local CA'
+    assert options['realm_server'] == 'ipa.local.test'
     assert options['trusted_sid'] == request['trusted_sid']
     assert options['trusted_ranges'] == request['trusted_ranges']
     client.disconnect.assert_called_once()
@@ -97,6 +104,19 @@ def test_bidirectional_establish_uses_matching_direction(remote):
     assert trust_remote.run(request)['direction'] == 3
     assert client.forward.call_args.kwargs['bidirectional'] is True
     assert 'outbound' not in client.forward.call_args.kwargs
+
+
+@pytest.mark.parametrize('action', ['info', 'trust_add', 'establish'])
+@pytest.mark.parametrize('level', [None, 1])
+def test_remote_level_rejected_before_trust_write(remote, action, level):
+    request, client = remote[:2]
+    request['action'] = action
+    client.forward.return_value = {'result': level}
+    with pytest.raises(trust_remote.RemoteValidationError,
+                       match='domain level'):
+        trust_remote.run(request)
+    client.forward.assert_called_once_with('domainlevel_get')
+    client.disconnect.assert_called_once()
 
 
 @pytest.mark.parametrize('direction,sid,bidirectional,message', [

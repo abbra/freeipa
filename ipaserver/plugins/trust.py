@@ -48,6 +48,7 @@ from ipapython.dn import DN
 from ipapython.dnsutil import query_srv
 from ipapython.ipautil import realm_to_suffix
 from ipalib import api, Str, StrEnum, Password, Bool, _, ngettext, Int, Flag
+from ipalib.constants import DOMAIN_LEVEL_2
 from ipalib import x509
 from ipalib.install import certstore
 from ipalib.util import create_https_connection
@@ -329,6 +330,14 @@ def _prepare_remote_ca(server, remote_realm, ca_chain):
     return chain.decode('ascii'), imported
 
 
+def require_ipa_trust_domain_level(myapi):
+    if myapi.Command.domainlevel_get()['result'] < DOMAIN_LEVEL_2:
+        raise errors.ValidationError(
+            name='domain level',
+            error=_('IPA-to-IPA trusts require domain level %(level)d or '
+                    'higher') % dict(level=DOMAIN_LEVEL_2))
+
+
 def domain_sid(trustconfig_show):
     """The SID of a deployment's domain, None if it has no SID
     configuration (ipa-adtrust-install not run).
@@ -473,12 +482,14 @@ def configure_remote_ipa_half(remote_domain, realm_server, realm_admin,
     server = realm_server or _discover_server(remote_domain)
     cacert, imported = _prepare_remote_ca(
         server, remote_domain.upper(), ca_chain)
+    with open(paths.CA_CRT, encoding='ascii') as f:
+        local_ca_chain = f.read()
     request = dict(
         domain=remote_domain, server=realm_server, api_server=server,
         admin=realm_admin,
         password=realm_passwd, cacert=cacert, local_domain=local_domain,
-        local_server=local_server, trust_secret=trust_secret,
-        bidirectional=bool(bidirectional))
+        local_server=local_server, local_ca_chain=local_ca_chain,
+        trust_secret=trust_secret, bidirectional=bool(bidirectional))
     if otp is not None:
         try:
             info = run_trust_remote(dict(
@@ -1204,14 +1215,13 @@ ipa idrange-del before retrying the command with the desired range type.
             cli_name='ca_chain',
             noextrawhitespace=False,
             label=_('PEM file with the CA chain of the trusted IPA '
-                    'deployment (only with --type ipa, --admin and '
-                    '--password)'),
+                    'deployment'),
             ),
         Str('realm_server?',
             cli_name='server',
             label=_('Domain controller for the Active Directory domain '
-                    'or a server of the IPA deployment (required with '
-                    '--kuipa-invitation, optional otherwise)'),
+                    'or server of the IPA deployment (required with '
+                    '--kuipa-invitation or IPA --trust-secret)'),
             ),
         Str('trusted_sid?',
             cli_name='trusted_sid',
@@ -1319,6 +1329,8 @@ ipa idrange-del before retrying the command with the desired range type.
 
         full_join, options['trust_type'] = self.validate_options(
             *keys, **options)
+        if options['trust_type'] == 'ipa':
+            require_ipa_trust_domain_level(self.api)
         old_range, range_name, dom_sid = self.validate_range(*keys, **options)
 
         # Dispatch to the correct trust establishing procedure
@@ -1488,9 +1500,7 @@ ipa idrange-del before retrying the command with the desired range type.
 
         # Resolve the trust type:
         #
-        # 1. An explicit --type is accepted as given; the local half
-        #    of the trust does not require reaching the remote domain
-        #    and the IPA path does not require Samba at all.
+        # 1. An explicit --type is accepted as given.
         # 2. Otherwise, probe the remote deployment's LDAP server to
         #    detect whether it is another IPA deployment or an Active
         #    Directory forest; the probe is plain LDAP and does not
@@ -1626,13 +1636,15 @@ ipa idrange-del before retrying the command with the desired range type.
                     error=_('Realm administrator password should be specified')
                 )
 
-            ca_chain = options.get('ca_chain')
-            if ca_chain is not None:
-                if options.get('trust_type') not in (None, 'ipa'):
-                    raise errors.ValidationError(
-                        name='ca_chain',
-                        error=_('The --ca-chain option is only supported '
-                                'for IPA-to-IPA trusts (--type ipa)'))
+        ca_chain = options.get('ca_chain')
+        if ca_chain is not None:
+            if options.get('trust_type') not in (None, 'ipa'):
+                raise errors.ValidationError(
+                    name='ca_chain',
+                    error=_('The --ca-chain option is only supported '
+                            'for IPA-to-IPA trusts (--type ipa)'))
+
+        if self.realm_admin:
             return True, options['trust_type']
 
         return False, options['trust_type']
@@ -1920,6 +1932,8 @@ ipa idrange-del before retrying the command with the desired range type.
                 raise errors.ValidationError(
                     name='trusted_sid',
                     error=_('Not the SID of a domain'))
+            ipa_trust_kdb.verify_remote_ipa_level(
+                domain, self.realm_server, options.get('ca_chain'))
             local_half(sid)
             # Shared-secret flow: only the local half is configured here,
             # the other side receives the secret out of band
@@ -2016,6 +2030,7 @@ class trust_invite(Command):
         if not principal_has_privilege(self.api, op_account, privilege):
             raise errors.ACIError(
                 info=_("not allowed to invite a trust"))
+        require_ipa_trust_domain_level(self.api)
         days = options['days']
         invitation = kuipa_oddjob(
             'kuipa_trust_invitation', days,

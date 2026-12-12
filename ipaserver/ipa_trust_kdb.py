@@ -41,9 +41,15 @@ import logging
 import re
 import struct
 import time
+import tempfile
+import ldap
+
+from ipaplatform.paths import paths
+from ipapython import ipaldap
+from ipapython.ipautil import realm_to_suffix
 
 from ipalib import _, errors
-from ipalib.constants import ALLOWED_NETBIOS_CHARS
+from ipalib.constants import ALLOWED_NETBIOS_CHARS, DOMAIN_LEVEL_2
 from ipapython.dn import DN
 
 logger = logging.getLogger()
@@ -512,6 +518,69 @@ def probe_remote_realm(domain, server=None):
     if attrs.get('isGlobalCatalogRouter'):
         return 'ad'
     return None
+
+
+def verify_remote_ipa_level(domain, server, ca_chain):
+    """Verify the peer's identity and domain level over authenticated LDAPS."""
+    if not server:
+        raise errors.ValidationError(
+            name='realm_server', error=_('A peer server is required'))
+    host = server.rstrip('.').lower()
+    peer_domain = domain.rstrip('.').lower()
+    dns_name = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    if (not re.fullmatch(r'(?:' + dns_name + r'\.)*' + dns_name, host)
+            or not (host == peer_domain or host.endswith('.' + peer_domain))):
+        raise errors.ValidationError(
+            name='realm_server',
+            error=_('The peer server must belong to the trusted domain'))
+    if not ca_chain:
+        raise errors.ValidationError(
+            name='ca_chain', error=_('A trusted peer CA chain is required'))
+
+    conn = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode='w', encoding='ascii', dir=paths.IPA_CCACHES,
+                prefix='trust-ca-') as cafile:
+            cafile.write(ca_chain)
+            cafile.flush()
+            conn = ipaldap.ldap_initialize(
+                'ldaps://%s:636' % host, cacertfile=cafile.name)
+            conn.set_option(ldap.OPT_NETWORK_TIMEOUT, 10)
+            conn.simple_bind_s('', '')
+            entries = conn.search_s(
+                '', ldap.SCOPE_BASE, '(objectClass=*)',
+                ['ipaDomainLevel', 'namingContexts'])
+    except (ldap.LDAPError, OSError, UnicodeError) as e:
+        raise errors.NetworkError(
+            uri='ldaps://%s:636' % host,
+            error=_('Unable to verify the peer LDAP server: %s') % e) from e
+    finally:
+        if conn is not None:
+            try:
+                conn.unbind_s()
+            except ldap.LDAPError:
+                pass
+
+    try:
+        attrs = entries[0][1]
+        levels = attrs.get('ipaDomainLevel', [])
+        contexts = attrs['namingContexts']
+        level = int(levels[0]) if len(levels) == 1 else 0
+        suffix = realm_to_suffix(peer_domain)
+        matches_domain = any(DN(value.decode('utf-8')) == suffix
+                             for value in contexts)
+    except (IndexError, KeyError, TypeError, ValueError, UnicodeError):
+        level, matches_domain = 0, False
+    if not matches_domain:
+        raise errors.ValidationError(
+            name='realm_server',
+            error=_('The peer LDAP server does not serve the trusted domain'))
+    if level < DOMAIN_LEVEL_2:
+        raise errors.ValidationError(
+            name='domain level',
+            error=_('The peer must have IPA domain level %d or higher')
+            % DOMAIN_LEVEL_2)
 
 
 def establish_ipa_trust(api, remote_domain, secret, direction,

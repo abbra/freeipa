@@ -36,6 +36,7 @@ document on standard output::
      "admin": "admin", "password": "...", "otp": "...",
      "cacert": "the CA chain of the deployment, PEM",
      "local_domain": "ipa.test", "local_server": "master1.ipa.test",
+     "local_ca_chain": "the originating deployment's CA chain, PEM",
      "trust_secret": "...", "bidirectional": true,
      "trusted_sid": "S-1-5-21-..." | null,
      "trusted_ranges": ["BASE:SIZE", ...]}
@@ -110,6 +111,7 @@ def run(request):
         overlay = _krb5_overlay(domain, request.get('server'))
     try:
         from ipalib import api as local_api, create_api, errors, rpc
+        from ipalib.constants import DOMAIN_LEVEL_2
         from ipalib.kinit import kinit_armor, kinit_password
         from ipalib.request import context
         from ipaplatform.paths import paths
@@ -158,6 +160,11 @@ def run(request):
             client.finalize()
             client.connect()
             try:
+                level = client.forward('domainlevel_get').get('result')
+                if not isinstance(level, int) or level < DOMAIN_LEVEL_2:
+                    raise RemoteValidationError(
+                        '{} requires domain level {} or higher for '
+                        'IPA-to-IPA trusts'.format(domain, DOMAIN_LEVEL_2))
                 if request['action'] in ('info', 'establish'):
                     try:
                         trust = client.forward(
@@ -168,7 +175,7 @@ def run(request):
                         direction = int(
                             trust['result']['ipanttrustdirection'][0])
                     info = {'sid': _sid(client), 'ranges': _ranges(client),
-                            'direction': direction}
+                            'direction': direction, 'domain_level': level}
                     if request['action'] == 'info':
                         return info
                     if info['sid'] is None:
@@ -185,6 +192,7 @@ def run(request):
                         trust_type='ipa',
                         trust_secret=request['trust_secret'],
                         realm_server=request['local_server'],
+                        ca_chain=request['local_ca_chain'],
                         bidirectional=bool(request['bidirectional']))
                     if not request['bidirectional']:
                         options['outbound'] = True

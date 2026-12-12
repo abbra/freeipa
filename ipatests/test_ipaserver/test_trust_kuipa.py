@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import dbus
+import ldap
 import pytest
 
 from ipalib import errors
@@ -130,9 +131,50 @@ def test_invite_passes_requested_direction(monkeypatch, two_way):
     oddjob = mock.Mock(return_value=INVITATION)
     monkeypatch.setattr(trust_mod, 'kuipa_oddjob', oddjob)
     command = SimpleNamespace(api=mock.Mock())
+    command.api.Command.domainlevel_get.return_value = {'result': 2}
     trust_mod.trust_invite.execute(command, days=7, bidirectional=two_way)
     oddjob.assert_called_once_with(
         'kuipa_trust_invitation', 7, str(two_way).lower())
+
+
+@pytest.mark.parametrize('operation,options', [
+    ('invite', {}),
+    ('add', {'trust_secret': 'secret'}),
+    ('add', {'kuipa_invitation': INVITATION}),
+    ('add', {'realm_admin': 'admin', 'realm_passwd': 'password'}),
+    ('add', {'realm_admin': 'admin', 'realm_passwd': 'password',
+             'otp': '123456'}),
+    ('add', {}),
+])
+def test_low_local_domain_level_blocks_ipa_trust(monkeypatch, operation,
+                                                 options):
+    monkeypatch.setattr(trust_mod, 'principal_has_privilege',
+                        lambda *args: True)
+    command = mock.Mock()
+    command.api.Command.domainlevel_get.return_value = {'result': 1}
+    if operation == 'invite':
+        oddjob = mock.Mock()
+        monkeypatch.setattr(trust_mod, 'kuipa_oddjob', oddjob)
+        with pytest.raises(errors.ValidationError, match='domain level'):
+            trust_mod.trust_invite.execute(command, days=7)
+        oddjob.assert_not_called()
+    else:
+        command.validate_options.return_value = (False, 'ipa')
+        with pytest.raises(errors.ValidationError, match='domain level'):
+            trust_mod.trust_add._execute(command, 'b.test', **options)
+        command.validate_range.assert_not_called()
+        command.execute_ipa.assert_not_called()
+
+
+def test_ad_trust_does_not_check_domain_level(monkeypatch):
+    monkeypatch.setattr(trust_mod, 'principal_has_privilege',
+                        lambda *args: True)
+    command = mock.Mock()
+    command.validate_options.return_value = (False, 'ad')
+    command.validate_range.side_effect = errors.NotFound(reason='stop')
+    with pytest.raises(errors.NotFound):
+        trust_mod.trust_add._execute(command, 'b.test', trust_type='ad')
+    command.api.Command.domainlevel_get.assert_not_called()
 
 
 @pytest.mark.parametrize('options,direction', [
@@ -145,10 +187,103 @@ def test_shared_secret_records_requested_local_direction(monkeypatch,
     establish = mock.Mock()
     monkeypatch.setattr(trust_mod.ipa_trust_kdb, 'establish_ipa_trust',
                         establish)
-    command = SimpleNamespace(obj=mock.Mock(), api=mock.Mock())
+    verify = mock.Mock()
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb, 'verify_remote_ipa_level',
+                        verify)
+    command = SimpleNamespace(obj=mock.Mock(), api=mock.Mock(),
+                              realm_server='ipa.b.test')
     trust_mod.trust_add.execute_ipa(
-        command, False, 'b.test', trust_secret='secret', **options)
+        command, False, 'b.test', trust_secret='secret', ca_chain='peer CA',
+        **options)
+    verify.assert_called_once_with('b.test', 'ipa.b.test', 'peer CA')
     assert establish.call_args.args[3] == direction
+
+
+@pytest.mark.parametrize('level', [None, b'1', b'invalid'])
+def test_shared_secret_rejects_bad_peer_level_before_write(
+        monkeypatch, tmp_path, level):
+    conn = mock.Mock()
+    attrs = {'namingContexts': [b'dc=b,dc=test']}
+    if level is not None:
+        attrs['ipaDomainLevel'] = [level]
+    conn.search_s.return_value = [('', attrs)]
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb.paths, 'IPA_CCACHES',
+                        str(tmp_path))
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb.ipaldap, 'ldap_initialize',
+                        mock.Mock(return_value=conn))
+    establish = mock.Mock()
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb, 'establish_ipa_trust',
+                        establish)
+    command = SimpleNamespace(obj=mock.Mock(), api=mock.Mock(),
+                              realm_server='ipa.b.test')
+    with pytest.raises(errors.ValidationError):
+        trust_mod.trust_add.execute_ipa(
+            command, False, 'b.test', trust_secret='secret', ca_chain='peer CA')
+    establish.assert_not_called()
+    conn.unbind_s.assert_called_once()
+
+
+def test_peer_level_uses_only_supplied_ca_and_checks_domain(
+        monkeypatch, tmp_path):
+    conn = mock.Mock()
+    conn.search_s.return_value = [('', {
+        'ipaDomainLevel': [b'2'], 'namingContexts': [b'dc=b,dc=test']})]
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb.paths, 'IPA_CCACHES',
+                        str(tmp_path))
+
+    def initialize(uri, cacertfile):
+        assert uri == 'ldaps://ipa.b.test:636'
+        assert open(cacertfile, encoding='ascii').read() == 'peer CA'
+        return conn
+
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb.ipaldap, 'ldap_initialize',
+                        initialize)
+    trust_mod.ipa_trust_kdb.verify_remote_ipa_level(
+        'b.test', 'ipa.b.test', 'peer CA')
+    conn.simple_bind_s.assert_called_once_with('', '')
+    conn.unbind_s.assert_called_once()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('server,ca', [
+    (None, 'peer CA'), ('ipa.b.test', None),
+    ('ipa.attacker.test', 'peer CA'), ('ipa.b.test.attacker.test', 'peer CA'),
+])
+def test_shared_secret_requires_bound_server_and_ca(monkeypatch, server, ca):
+    establish = mock.Mock()
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb, 'establish_ipa_trust',
+                        establish)
+    command = SimpleNamespace(obj=mock.Mock(), api=mock.Mock(),
+                              realm_server=server)
+    with pytest.raises(errors.ValidationError):
+        trust_mod.trust_add.execute_ipa(
+            command, False, 'b.test', trust_secret='secret', ca_chain=ca)
+    establish.assert_not_called()
+
+
+@pytest.mark.parametrize('failure', ['tls', 'domain'])
+def test_shared_secret_rejects_tls_or_domain_mismatch_before_write(
+        monkeypatch, tmp_path, failure):
+    conn = mock.Mock()
+    if failure == 'tls':
+        conn.simple_bind_s.side_effect = ldap.SERVER_DOWN({'desc': 'TLS error'})
+    else:
+        conn.search_s.return_value = [('', {
+            'ipaDomainLevel': [b'2'],
+            'namingContexts': [b'dc=attacker,dc=test']})]
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb.paths, 'IPA_CCACHES',
+                        str(tmp_path))
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb.ipaldap, 'ldap_initialize',
+                        mock.Mock(return_value=conn))
+    establish = mock.Mock()
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb, 'establish_ipa_trust',
+                        establish)
+    command = SimpleNamespace(obj=mock.Mock(), api=mock.Mock(),
+                              realm_server='ipa.b.test')
+    with pytest.raises((errors.ValidationError, errors.NetworkError)):
+        trust_mod.trust_add.execute_ipa(
+            command, False, 'b.test', trust_secret='secret', ca_chain='peer CA')
+    establish.assert_not_called()
 
 
 @pytest.mark.parametrize('direction', [1, 2, 3])

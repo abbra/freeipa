@@ -65,6 +65,13 @@ RANGES_A = [(1000, 200000), (300000, 5000)]
 RANGES_B = [(900000, 200000)]
 
 
+@pytest.fixture(autouse=True)
+def local_ca(monkeypatch, tmp_path):
+    ca = tmp_path / 'local-ca.pem'
+    ca.write_text('local CA', encoding='ascii')
+    monkeypatch.setattr(trust_mod.paths, 'CA_CRT', str(ca))
+
+
 class FakeRemote:
     """ipaserver.trust_remote: records the requests, answers `info`"""
     def __init__(self, sid=SID_B, ranges=RANGES_B):
@@ -75,7 +82,8 @@ class FakeRemote:
     def __call__(self, request):
         self.requests.append(request)
         if request['action'] in ('info', 'establish'):
-            return {'sid': self.sid, 'ranges': [list(r) for r in self.ranges]}
+            return {'sid': self.sid, 'ranges': [list(r) for r in self.ranges],
+                    'domain_level': 2}
         return {}
 
     @property
@@ -235,6 +243,7 @@ class TestConfigureRemoteIpaHalf:
             'admin', 'password')
         assert request['local_domain'] == 'ipa.test'
         assert request['local_server'] == 'server.ipa.test'
+        assert request['local_ca_chain'] == 'local CA'
         assert request['trust_secret'] == 'shared-secret'
         assert request['bidirectional'] is True
 
@@ -278,6 +287,9 @@ class TestConfigureRemoteIpaHalf:
         from ipapython import ipautil
 
         client = mock.Mock()
+        client.forward.side_effect = (
+            lambda command, *args, **kwargs:
+            {'result': 2} if command == 'domainlevel_get' else {})
         local_api = mock.Mock()
         local_api.isdone.return_value = True
         monkeypatch.setattr('ipalib.api', local_api)
@@ -294,10 +306,11 @@ class TestConfigureRemoteIpaHalf:
         request = dict(
             action='trust_add', domain='b.test', admin='admin',
             password='password', cacert='ca', local_domain='a.test',
-            local_server='a.test', trust_secret='secret',
-            bidirectional=two_way)
+            local_server='a.test', local_ca_chain='local CA',
+            trust_secret='secret', bidirectional=two_way)
         trust_remote.run(request)
         kwargs = client.forward.call_args.kwargs
+        assert kwargs['ca_chain'] == 'local CA'
         assert kwargs['bidirectional'] is two_way
         assert kwargs.get('outbound', False) is not two_way
 
