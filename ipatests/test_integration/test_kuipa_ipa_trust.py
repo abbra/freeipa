@@ -105,6 +105,10 @@ class TestKuipaIpaTrust(MultiDomainIntegrationTest):
     def install(cls, mh):
         # both deployments, with DNSSEC, as MultiDomainIntegrationTest does
         super().install(mh)
+        for master in (cls.master, cls.trusted_master):
+            tasks.kinit_admin(master)
+            if tasks.domainlevel(master) < 2:
+                master.run_command(['ipa', 'domainlevel-set', '2'])
         for master, other in ((cls.master, cls.trusted_master),
                               (cls.trusted_master, cls.master)):
             tasks.kinit_admin(master)
@@ -724,3 +728,162 @@ class TestKuipaIpaTrust(MultiDomainIntegrationTest):
     def _admin_ticket(self):
         tasks.kinit_admin(self.master)
         tasks.kinit_admin(self.trusted_master)
+
+
+class TestKuipaDomainLevel(MultiDomainIntegrationTest):
+    """Upgrade two independent level-1 realms before establishing a trust."""
+
+    topology = 'line'
+    domain_level = 1
+    num_clients = 1
+
+    @classmethod
+    def install(cls, mh):
+        super().install(mh)
+        for master, other in ((cls.master, cls.trusted_master),
+                              (cls.trusted_master, cls.master)):
+            tasks.kinit_admin(master)
+            trust_dnssec_zone(master, other)
+            master.run_command([
+                'ipa', 'dnsforwardzone-add', other.domain.name,
+                '--forwarder', other.ip, '--forward-policy=only'])
+            tasks.install_adtrust(master)
+
+    def test_domain_level_transition(self):
+        a, b = self.master, self.trusted_master
+        client = self.clients[0]
+        tasks.kinit_admin(client)
+        ca_a = b.run_command([
+            'mktemp', '/etc/ipa/peer-trust-ca.XXXXXXXX']).stdout_text.strip()
+        ca_b = client.run_command([
+            'mktemp', '/etc/ipa/peer-trust-ca.XXXXXXXX']).stdout_text.strip()
+        b.put_file_contents(ca_a, a.get_file_contents(paths.IPA_CA_CRT))
+        client.put_file_contents(ca_b, b.get_file_contents(paths.IPA_CA_CRT))
+        b.run_command(['chmod', '644', ca_a])
+        client.run_command(['chmod', '644', ca_b])
+        pairs = ((a, b), (b, a))
+        for host in (a, b):
+            tasks.kinit_admin(host)
+            assert tasks.domainlevel(host) == 1
+
+        def state():
+            return [
+                (ldapsearch(host, 'cn={},{}'.format(
+                    other.domain.name, TRUSTS_CONTAINER), '-s', 'sub',
+                    '(objectClass=*)'),
+                 ldapsearch(host, KUIPA_TRUSTS, '-s', 'base',
+                            'ipaKUTrustInvitation', 'ipaKUTrustedRealm'),
+                 host.run_command([
+                     'ipa', 'idrange-find', '--raw', '--sizelimit=0'
+                 ]).stdout_text)
+                for host, other in pairs
+            ]
+
+        def rejected(host, command, stdin=None, check_level=True):
+            before = state()
+            result = host.run_command(command, stdin_text=stdin,
+                                      raiseonerr=False)
+            assert result.returncode != 0
+            if check_level:
+                assert 'domain level 2' in (
+                    result.stdout_text + result.stderr_text).lower()
+            assert state() == before
+
+        try:
+            rejected(b, ['ipa', 'trust-invite', '--days=1'])
+            rejected(b, ['/usr/libexec/kuipad', 'trust-invitation',
+                         '--days', '1'])
+            rejected(b, ['ipa', 'trust-add', a.domain.name, '--type=ipa',
+                         '--trust-secret', '--server=' + a.hostname,
+                         '--ca-chain', ca_a], 'SharedTrustSecret123!\n',
+                     check_level=False)
+            rejected(b, ['ipa', 'trust-add', a.domain.name, '--type=ipa',
+                         '--admin', 'admin', '--password'],
+                     a.config.admin_password + '\n')
+
+            a.run_command(['ipa', 'domainlevel-set', '2'])
+            out = a.run_command(['ipa', 'trust-invite', '--days=1']
+                                ).stdout_text
+            invitation = re.search(r'ipa-ku-trust1:\S+', out).group(0)
+            rejected(client, [
+                'ipa', 'trust-add', b.domain.name, '--type=ipa',
+                '--trust-secret', '--server=' + b.hostname,
+                '--ca-chain', ca_b], 'SharedTrustSecret123!\n',
+                check_level=False)
+            rejected(b, ['ipa', 'trust-add', a.domain.name, '--type=ipa',
+                         '--kuipa-invitation', '--server=' + a.hostname],
+                     invitation + '\n')
+            rejected(b, ['/usr/libexec/kuipad', 'establish-trust',
+                         '--invitation-file', '-', '--server', a.hostname],
+                     invitation + '\n')
+            rejected(a, ['ipa', 'trust-add', b.domain.name, '--type=ipa',
+                         '--admin', 'admin', '--password'],
+                     b.config.admin_password + '\n')
+
+            b.run_command(['ipa', 'domainlevel-set', '2'])
+            a.run_command(['ipa', 'trust-add', b.domain.name, '--type=ipa',
+                           '--admin', 'admin', '--password'],
+                          stdin_text=b.config.admin_password + '\n')
+            for host, other in pairs:
+                assert ldapsearch(host, 'cn={},{}'.format(
+                    other.domain.name, TRUSTS_CONTAINER), '-s', 'base', 'cn')
+                host.run_command(['ipa', 'trust-del', other.domain.name])
+                host.run_command(['ipa', 'idrange-del',
+                                  other.domain.realm + '_id_range'],
+                                 raiseonerr=False)
+
+            secret = 'SharedTrustSecret123!\n'
+            direct = ['ipa', 'trust-add', b.domain.name, '--type=ipa',
+                      '--trust-secret', '--two-way=true',
+                      '--server=' + b.hostname]
+            for args in (direct, direct + ['--ca-chain', paths.IPA_CA_CRT]):
+                before = state()
+                result = client.run_command(args, stdin_text=secret,
+                                            raiseonerr=False)
+                assert result.returncode != 0
+                assert state() == before
+            before = state()
+            result = client.run_command([
+                'ipa', 'trust-add', b.domain.name, '--type=ipa',
+                '--trust-secret', '--ca-chain', ca_b],
+                stdin_text=secret, raiseonerr=False)
+            assert result.returncode != 0
+            assert state() == before
+            rejected(client, [
+                'ipa', 'trust-add', b.domain.name, '--type=ipa',
+                '--trust-secret', '--server=' + a.hostname,
+                '--ca-chain', paths.IPA_CA_CRT], secret, check_level=False)
+
+            client.run_command(direct + ['--ca-chain', ca_b],
+                               stdin_text=secret)
+            b.run_command([
+                'ipa', 'trust-add', a.domain.name, '--type=ipa',
+                '--trust-secret', '--two-way=true', '--server=' + a.hostname,
+                '--ca-chain', ca_a], stdin_text=secret)
+            for host, other in pairs:
+                assert ldapsearch(host, 'cn={},{}'.format(
+                    other.domain.name, TRUSTS_CONTAINER), '-s', 'base', 'cn')
+                host.run_command(['ipa', 'trust-del', other.domain.name])
+                host.run_command(['ipa', 'idrange-del',
+                                  other.domain.realm + '_id_range'],
+                                 raiseonerr=False)
+
+            b.run_command(['ipa', 'trust-add', a.domain.name, '--type=ipa',
+                           '--kuipa-invitation', '--server=' + a.hostname],
+                          stdin_text=invitation + '\n')
+            a.run_command(['ipa', 'trust-add', b.domain.name, '--type=ipa'])
+            for host, other in pairs:
+                assert ldapsearch(host, 'cn={},{}'.format(
+                    other.domain.name, TRUSTS_CONTAINER), '-s', 'base', 'cn')
+        finally:
+            client.run_command(['rm', '-f', ca_b])
+            b.run_command(['rm', '-f', ca_a])
+            for host, other in pairs:
+                tasks.kinit_admin(host)
+                if ldapsearch(host, 'cn={},{}'.format(
+                        other.domain.name, TRUSTS_CONTAINER), '-s', 'base',
+                        'cn'):
+                    host.run_command(['ipa', 'trust-del', other.domain.name])
+                host.run_command(['ipa', 'idrange-del',
+                                  other.domain.realm + '_id_range'],
+                                 raiseonerr=False)
