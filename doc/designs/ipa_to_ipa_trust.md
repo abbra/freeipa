@@ -208,6 +208,32 @@ deployment's KDCs and CA chain along authenticated; the full-credentials
 variant uses an administrator's credentials of the remote deployment and
 trusts its CA chain on first use. Both are described below.
 
+Both deployments must be at **domain level 2** before establishing an
+IPA-to-IPA trust. New deployments start at level 2. Existing deployments
+remain at their current level during a rolling upgrade: upgrade every IPA
+server, then run `ipa domainlevel-set 2` in each deployment. The domain-level
+command checks the supported range advertised by every registered server and
+does not permit lowering the level. Raising it records upgrade compatibility;
+it does not itself verify that kuipad is running.
+
+Every trust-establishment path verifies that both sides are at domain level 2
+before writing any trust entries:
+
+* **Kuipa invitations** carry each side's live LDAP domain level inside the
+  authenticated trust exchange; kuipad refuses to issue invitations, consume
+  invitations, or write a trust when either realm is below level 2.
+* **Full credentials** query the remote deployment's `domainlevel-get` over
+  the authenticated remote IPA API before creating either half, and pass the
+  originating deployment's CA chain and server hostname to the remote
+  `trust-add --trust-secret` call so the remote side verifies the originating
+  deployment as well.
+* **Standalone `--trust-secret`** requires `--server` (a host belonging to the
+  trusted domain) and `--ca-chain` (the peer deployment's pre-verified CA
+  chain in PEM format). Before writing the local half, the server queries the
+  peer's LDAP rootDSE over certificate-verified LDAPS (`ldaps://<server>:636`),
+  verifying that the server serves the trusted domain's naming context and
+  reports `ipaDomainLevel >= 2`. Offline shared-secret setup is not supported.
+
 #### The local half, without Samba
 
 Every way of establishing the trust ends with the local half of the trust

@@ -512,10 +512,13 @@ helper `user-disable` uses — makes the lock part of the same operation, and `i
 
 ### Compatibility with older servers, and domain level
 
-No new domain level, and no requirement that both sides run the same version: nothing new is
-stored, and the stage record and the escrow bindings replicate as ordinary attributes. New
-behaviour lives in each server's own command layer, so an older replica simply does not offer
-`--stage` or `kuipa-anchor-show`, and the option-less change works against any master. A stage is
+Host enrollment does not require the new domain level: the stage record and
+escrow bindings replicate as ordinary attributes, and the two sides need not
+run the same version. New behaviour lives in each server's own command layer,
+so an older replica simply does not offer `--stage` or `kuipa-anchor-show`,
+and the option-less change works against any master. IPA-to-IPA trust has a
+separate requirement: both deployments must have raised their domain level
+to 2 after upgrading their servers. A stage is
 bound to the anchor of the server that minted it, so hosts enrolled from a
 replica's string pin that replica. Server self-enrollment uses its own local
 anchor and an already established host identity.
