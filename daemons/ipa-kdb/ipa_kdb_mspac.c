@@ -1756,8 +1756,14 @@ static krb5_error_code check_logon_info_consistent(krb5_context context,
     result = dom_sid_check(&ipactx->mspac->domsid,
                            info->info->info3.base.domain_sid, true);
     if (!result) {
-        /* In S4U case we might be dealing with the PAC issued by the trusted domain */
-        if (is_s4u && (ipactx->mspac->trust_idx != NULL)) {
+        /* In S4U case we might be dealing with the PAC issued by the trusted
+         * domain. So we are when a client of a trusted realm, which is not
+         * in our database, presents a TGT of our realm: we issue one in
+         * exchange for the TGT of the trusted realm when the client's
+         * capaths route its request through our realm (SSSD writes them),
+         * and the PAC it carries was checked then. */
+        if ((is_s4u || client == NULL) &&
+            (ipactx->mspac->trust_idx != NULL)) {
             /* Check if this SID belongs to one of the domains we trust */
             if (ipadb_trust_find_by_domsid(ipactx->mspac->trust_idx,
                                            info->info->info3.base.domain_sid)) {
