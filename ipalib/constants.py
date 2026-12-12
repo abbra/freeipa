@@ -306,9 +306,10 @@ SID_ANCHOR_PREFIX = ':SID:'
 # domains levels
 DOMAIN_LEVEL_0 = 0  # compat
 DOMAIN_LEVEL_1 = 1  # replica promotion, topology plugin
+DOMAIN_LEVEL_2 = 2  # IPA-to-IPA trust
 
 MIN_DOMAIN_LEVEL = DOMAIN_LEVEL_1
-MAX_DOMAIN_LEVEL = DOMAIN_LEVEL_1
+MAX_DOMAIN_LEVEL = DOMAIN_LEVEL_2
 
 DOMAIN_SUFFIX_NAME = 'domain'
 CA_SUFFIX_NAME = 'ca'

@@ -49,7 +49,7 @@ class ServerTracker(Tracker):
                 "nsContainer",
                 "ipaSupportedDomainLevelConfig"
             ],
-            ipamaxdomainlevel=["1"],
+            ipamaxdomainlevel=["2"],
             ipamindomainlevel=["1"],
         )
         self.exists = True
