@@ -44,3 +44,4 @@ FreeIPA design documentation
    kuipa-backup.md
    kuipa-cert-approval.md
    kuipa-enrollment.md
+   ipa_to_ipa_trust.md

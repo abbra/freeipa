@@ -636,7 +636,8 @@ The later entries are proposals and are not implemented.
 | `ipa-client-install` | `--bundle=FILE` | This installation opens a staged bundle instead of contacting a server. |
 
 Trust enrollment — an invitation from one realm consumed by another — is a separate
-design and is not specified here.
+design, [ipa_to_ipa_trust.md](ipa_to_ipa_trust.md): `ipa trust-invite` and
+`ipa trust-add --kuipa-invitation`.
 
 ### Configuration
 
