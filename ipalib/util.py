@@ -287,6 +287,7 @@ def create_https_connection(
     keyfile_passwd=None,
     tls_version_min=TLS_VERSION_DEFAULT_MIN,
     tls_version_max=TLS_VERSION_DEFAULT_MAX,
+    no_verify=False,
     **kwargs
 ):
     """
@@ -307,6 +308,12 @@ def create_https_connection(
             A path to the file which stores the password that is used to
             encrypt client_keyfile. Leave default value if the keyfile
             is not encrypted.
+    :param no_verify:  When True, do not verify the server certificate
+            at all (no CA anchor, no hostname check). Intended for
+            trust-on-first-use probe connections where the caller
+            establishes trust in the peer's CA chain by other means; a
+            connection created this way must not be used for sensitive
+            data without that trust decision.
     :returns An established HTTPS connection to host:port
     """
     tls_cutoff_map = {
@@ -318,7 +325,7 @@ def create_https_connection(
         "tls1.3": getattr(ssl, "OP_NO_TLSv1_3", 0),
     }
 
-    if cafile is None and capath is None:
+    if cafile is None and capath is None and not no_verify:
         raise RuntimeError("cafile or capth argument is required to perform "
                            "server certificate verification")
 
@@ -369,9 +376,13 @@ def create_https_connection(
     if getattr(ctx, "post_handshake_auth", None) is not None:
         ctx.post_handshake_auth = True
 
-    ctx.verify_mode = ssl.CERT_REQUIRED
-    ctx.check_hostname = True
-    ctx.load_verify_locations(cafile, capath)
+    if no_verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    else:
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.check_hostname = True
+        ctx.load_verify_locations(cafile, capath)
 
     if client_certfile is not None:
         if keyfile_passwd is not None:
