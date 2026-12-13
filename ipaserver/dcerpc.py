@@ -1444,7 +1444,7 @@ class TrustDomainInstance:
             conflict=another_domain.info['dns_domain'],
             domains=domains)
 
-    def update_ftinfo(self, another_domain, handle=None):
+    def update_ftinfo(self, another_domain):
         """
         Updates forest trust information in this forest corresponding
         to the another domain's information.
@@ -1458,9 +1458,8 @@ class TrustDomainInstance:
             ftlevel = lsa.LSA_FOREST_TRUST_DOMAIN_INFO
             # RSetForestTrustInformation returns collision information
             # for trust topology
-            hnd = handle or self._policy_handle
             cinfo = self._pipe.lsaRSetForestTrustInformation(
-                hnd,
+                self._policy_handle,
                 ldname,
                 ftlevel,
                 ftinfo, 0)
@@ -1602,7 +1601,7 @@ class TrustDomainInstance:
         # -------------------------
         # Thus, we must not update forest trust info for the external trust
         if self.info['is_pdc'] and not trust_external:
-            self.update_ftinfo(another_domain, handle=trustdom_handle)
+            self.update_ftinfo(another_domain)
 
     def verify_trust(self, another_domain):
         def retrieve_netlogon_info_2(logon_server, domain, function_code, data):
