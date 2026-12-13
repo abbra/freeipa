@@ -66,6 +66,7 @@ from ipaserver.dcerpc_common import (TRUST_ONEWAY,
                                      trust_direction_string,
                                      trust_status_string,
                                      ipatrust_encode_type)
+import ipaserver
 from ipaserver import ipa_trust_kdb
 from ipaserver.plugins.privilege import principal_has_privilege
 
@@ -82,12 +83,13 @@ try:
 except Exception as e:
     _nss_idmap_installed = False
 
+_bindings_installed = False
 if api.env.in_server:
     try:
         import ipaserver.dcerpc
         _bindings_installed = True
     except ImportError:
-        _bindings_installed = False
+        pass
 
 __doc__ = _("""
 Cross-realm trusts
