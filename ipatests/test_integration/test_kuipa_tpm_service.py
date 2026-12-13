@@ -404,11 +404,13 @@ class KuipaTpmServiceTests:
                 state = ''
                 for host in [self.master] + list(self.replicas):
                     out = host.run_command(
-                        'ipa user-show {} --all --raw | grep -i "krbLastPwd\\|'
-                        'krbPasswordExp"; env KRB5CCNAME=FILE:/tmp/probe.cc '
-                        'kinit {} 2>&1 <<< {}; ipa-replica-manage list -v '
+                        'ipa user-show {user} --all --raw | grep -i '
+                        '"krbLastPwd\\|krbPasswordExp"; '
+                        'env KRB5CCNAME=FILE:/tmp/probe.cc '
+                        'kinit {user} 2>&1 <<< {password}; '
+                        'ipa-replica-manage list -v '
                         '$(hostname) 2>&1 | tail -n 8'.format(
-                            user, user, PASSWORD), raiseonerr=False)
+                            user=user, password=PASSWORD), raiseonerr=False)
                     state += '{}:\n{}\n'.format(host.hostname, out.stdout_text)
                 assert False, state + got.stderr_text[-1500:]
         return client2.run_command([
