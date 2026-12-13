@@ -180,6 +180,24 @@ def unit_started(host, unit):
     return int(out.split('=')[1])
 
 
+def wait_for_gssproxy_keytab(host, timeout=15):
+    """Wait until the running gssproxy instance has loaded MEMORY:http."""
+    pid = host.run_command(
+        ['systemctl', 'show', '-p', 'MainPID', '--value', 'gssproxy.service']
+    ).stdout_text.strip()
+    if not pid or pid == '0':
+        return
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        loaded = host.run_command(
+            'journalctl -b --no-pager _PID={} | '
+            'grep -q "Keytab loader for MEMORY:http loaded"'.format(pid),
+            raiseonerr=False)
+        if loaded.returncode == 0:
+            return
+        time.sleep(0.5)
+
+
 @ordered
 class KuipaTpmServiceTests:
     """TPM-sealed keytabs and key serve HTTPS and Kerberos after a boot."""
@@ -468,6 +486,7 @@ class KuipaTpmServiceTests:
             client.run_command(
                 ['kinit', '-k', '-t', '/etc/krb5.keytab',
                  'host/{}'.format(client.hostname)])
+            wait_for_gssproxy_keytab(client)
             self.assert_served_for()
             assert self.plain_secrets() == []
 
@@ -477,12 +496,15 @@ class KuipaTpmServiceTests:
         copy = client.run_command(
             ['readlink', '-f', KEYTAB]).stdout_text.strip()
         client.run_command(['rm', '-f', copy])
-        client.run_command(['systemctl', 'restart', 'gssproxy.service'])
-        client.run_command(['systemctl', 'restart', 'kuipa-spnego.service'])
-        self.assert_served_for()
-        client.run_command(['test', '!', '-e', copy])
-        # give the next tests the memory copy back
-        client.run_command(['/usr/libexec/kuipa-unseal', '--all'])
+        try:
+            client.run_command(['systemctl', 'restart', 'gssproxy.service'])
+            client.run_command(['systemctl', 'restart', 'kuipa-spnego.service'])
+            wait_for_gssproxy_keytab(client)
+            self.assert_served_for()
+            client.run_command(['test', '!', '-e', copy])
+        finally:
+            # give the next tests the memory copy back even on failure
+            client.run_command(['/usr/libexec/kuipa-unseal', '--all'])
 
     def test_selinux_is_enforcing_and_clean(self):
         self.stage_tpm()
