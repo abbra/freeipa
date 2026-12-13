@@ -577,6 +577,27 @@ AstroidBuilder(MANAGER).string_build(
         """\
     from ipatests.test_integration.base import IntegrationTest
     from ipatests.test_integration.base import MultiDomainIntegrationTest
+    from ipatests.test_integration.kuipa_common import KuipaStages
+    from ipatests.test_integration.test_kuipa_cert_approval import (
+        KuipaCertApprovalBase,
+        KuipaCertApprovalTrustedTests,
+    )
+    from ipatests.test_integration.test_kuipa_clevis import KuipaClevisTests
+    from ipatests.test_integration.test_kuipa_enrollment import (
+        KuipaEnrollmentTests,
+    )
+    from ipatests.test_integration.test_kuipa_seal_admin import (
+        KuipaSealAdminTests,
+    )
+    from ipatests.test_integration.test_kuipa_server_enrollment import (
+        KuipaServerEnrollmentTests,
+    )
+    from ipatests.test_integration.test_kuipa_tpm_service import (
+        KuipaTpmServiceTests,
+    )
+    from ipatests.test_integration.test_kuipa_trusted_enrollment import (
+        KuipaTrustedEnrollmentTests,
+    )
     from ipatests.pytest_ipa.integration.host import Host, WinHost
     from ipatests.pytest_ipa.integration.config import Config, Domain
 
@@ -618,6 +639,50 @@ AstroidBuilder(MANAGER).string_build(
     MultiDomainIntegrationTest.trusted_replicas = PylintIPAHosts()
     MultiDomainIntegrationTest.trusted_clients = PylintIPAHosts()
     MultiDomainIntegrationTest.trusted_domains = PylintTrustedDomains()
+
+    KuipaStages.domain = Domain()
+    KuipaStages.master = Host()
+    KuipaStages.replicas = PylintIPAHosts()
+    KuipaStages.clients = PylintIPAHosts()
+    KuipaCertApprovalBase.domain = Domain()
+    KuipaCertApprovalBase.master = Host()
+    KuipaCertApprovalBase.replicas = PylintIPAHosts()
+    KuipaCertApprovalBase.clients = PylintIPAHosts()
+    KuipaCertApprovalBase.reset_client = KuipaStages.reset_client
+    KuipaCertApprovalTrustedTests.ad = WinHost()
+    KuipaCertApprovalTrustedTests.aduser = ""
+    KuipaClevisTests.domain = Domain()
+    KuipaClevisTests.master = Host()
+    KuipaClevisTests.replicas = PylintIPAHosts()
+    KuipaClevisTests.clients = PylintIPAHosts()
+    KuipaClevisTests.reset_client = KuipaStages.reset_client
+    KuipaEnrollmentTests.domain = Domain()
+    KuipaEnrollmentTests.master = Host()
+    KuipaEnrollmentTests.replicas = PylintIPAHosts()
+    KuipaEnrollmentTests.clients = PylintIPAHosts()
+    KuipaEnrollmentTests.reset_client = KuipaStages.reset_client
+    KuipaSealAdminTests.domain = Domain()
+    KuipaSealAdminTests.master = Host()
+    KuipaSealAdminTests.replicas = PylintIPAHosts()
+    KuipaSealAdminTests.clients = PylintIPAHosts()
+    KuipaSealAdminTests.reset_client = KuipaStages.reset_client
+    KuipaServerEnrollmentTests.domain = Domain()
+    KuipaServerEnrollmentTests.master = Host()
+    KuipaServerEnrollmentTests.replicas = PylintIPAHosts()
+    KuipaServerEnrollmentTests.clients = PylintIPAHosts()
+    KuipaServerEnrollmentTests.reset_client = KuipaStages.reset_client
+    KuipaTpmServiceTests.domain = Domain()
+    KuipaTpmServiceTests.master = Host()
+    KuipaTpmServiceTests.replicas = PylintIPAHosts()
+    KuipaTpmServiceTests.clients = PylintIPAHosts()
+    KuipaTpmServiceTests.reset_client = KuipaStages.reset_client
+    KuipaTrustedEnrollmentTests.domain = Domain()
+    KuipaTrustedEnrollmentTests.master = Host()
+    KuipaTrustedEnrollmentTests.replicas = PylintIPAHosts()
+    KuipaTrustedEnrollmentTests.clients = PylintIPAHosts()
+    KuipaTrustedEnrollmentTests.reset_client = KuipaStages.reset_client
+    KuipaTrustedEnrollmentTests.ad = WinHost()
+    KuipaTrustedEnrollmentTests.aduser = ""
     """
     )
 )
