@@ -551,6 +551,9 @@ class HTTPInstance(service.Service):
         for filename in remove_files:
             ipautil.remove_file(filename)
 
+        tasks.remove_gssproxy_service_ipa_conf()
+        tasks.remove_service_protect_system_dropin("httpd.service")
+
         for d in (
             paths.SYSTEMD_SYSTEM_HTTPD_D_DIR,
             paths.HTTPD_ALIAS_DIR

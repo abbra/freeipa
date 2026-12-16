@@ -11,6 +11,7 @@ from ipalib import api
 from ipalib.kinit import kinit_password
 from ipaplatform import services
 from ipaplatform.paths import paths
+from ipaplatform.tasks import tasks
 from ipaserver.install.service import SimpleServiceInstance
 from ipaserver.install import sysupgrade
 from ipapython import ipautil
@@ -151,6 +152,9 @@ class AhdapaInstance(SimpleServiceInstance):
 
         os.chown(paths.AHDAPA_CONF_DIR, ahdapa_pw.pw_uid,
                  ahdapa_pw.pw_gid)
+        tasks.configure_service_protect_system_dropin(
+            "ahdapa.service", [paths.AHDAPA_SOCKET_DIR]
+        )
 
     def _configure_gssproxy(self):
         ahdapa_pw = _get_ahdapa_user()
@@ -276,6 +280,7 @@ class AhdapaInstance(SimpleServiceInstance):
             for entry in os.scandir(paths.AHDAPA_STATE_DIR):
                 ipautil.remove_file(entry.path)
 
+        tasks.remove_service_protect_system_dropin("ahdapa.service")
         sysupgrade.set_upgrade_state('ahdapa', 'installed', False)
 
     def upgrade_instance(self):

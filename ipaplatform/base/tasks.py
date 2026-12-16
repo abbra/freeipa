@@ -347,6 +347,24 @@ class BaseTaskNamespace:
     def remove_gssproxy_service_ipa_conf(self):
         """Remove the systemd drop-in of IPA for gssproxy"""
 
+    def service_has_protect_system_strict(self, unit_name):
+        """Return True if systemd unit_name sets ProtectSystem=strict"""
+        return False
+
+    def configure_service_protect_system_dropin(
+        self, unit_name, rw_paths, dropin_name="ipa-rw.conf"
+    ):
+        """Install a ReadWritePaths drop-in when unit_name has
+        ProtectSystem=strict (needed on systemd >= 263 where /run and /tmp
+        are mounted read-only under ProtectSystem=strict).
+        """
+        return False
+
+    def remove_service_protect_system_dropin(
+        self, unit_name, dropin_name="ipa-rw.conf"
+    ):
+        """Remove a ProtectSystem=strict drop-in installed by IPA"""
+
     def remove_httpd_service_ipa_conf(self):
         """Remove configuration of httpd service of IPA"""
         raise NotImplementedError()

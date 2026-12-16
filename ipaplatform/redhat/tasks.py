@@ -486,11 +486,74 @@ class RedHatTaskNamespace(BaseTaskNamespace):
 
         os.chmod(paths.SYSTEMD_SYSTEM_HTTPD_IPA_CONF, 0o644)
         self.restore_context(paths.SYSTEMD_SYSTEM_HTTPD_IPA_CONF)
+        self.configure_service_protect_system_dropin(
+            "httpd.service", ["/run/ipa", "/var/lib/ipa"]
+        )
         self.systemd_daemon_reload()
 
     def systemd_daemon_reload(self):
         """Tell systemd to reload config files"""
         ipautil.run([paths.SYSTEMCTL, "--system", "daemon-reload"])
+
+    def service_has_protect_system_strict(self, unit_name):
+        """Return True when systemd unit_name has ProtectSystem=strict"""
+        result = ipautil.run(
+            [
+                paths.SYSTEMCTL,
+                "show",
+                "-p",
+                "ProtectSystem",
+                "--value",
+                unit_name,
+            ],
+            capture_output=True,
+            raiseonerr=False,
+        )
+        return result.returncode == 0 and result.output.strip() == "strict"
+
+    def configure_service_protect_system_dropin(
+        self, unit_name, rw_paths, dropin_name="ipa-rw.conf"
+    ):
+        """Create a systemd drop-in granting ReadWritePaths when unit_name
+        sets ProtectSystem=strict (systemd >= 263 mounts /run and /tmp
+        read-only under ProtectSystem=strict).
+        """
+        if not self.service_has_protect_system_strict(unit_name):
+            return False
+
+        dropin_dir = os.path.join(
+            paths.ETC_SYSTEMD_SYSTEM_DIR, f"{unit_name}.d"
+        )
+        dropin_path = os.path.join(dropin_dir, dropin_name)
+        os.makedirs(dropin_dir, mode=0o755, exist_ok=True)
+        paths_str = " ".join(rw_paths)
+        content = (
+            "# Installed and maintained by ipa update tools, "
+            "please do not modify\n"
+            "# systemd >= 263 mounts /run and /tmp read-only under "
+            "ProtectSystem=strict.\n"
+            "[Service]\n"
+            f"ReadWritePaths={paths_str}\n"
+        )
+        with open(dropin_path, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.chmod(dropin_path, 0o644)
+        self.restore_context(dropin_path)
+        self.systemd_daemon_reload()
+        return True
+
+    def remove_service_protect_system_dropin(
+        self, unit_name, dropin_name="ipa-rw.conf"
+    ):
+        """Remove a ProtectSystem=strict drop-in installed by IPA"""
+        dropin_path = os.path.join(
+            paths.ETC_SYSTEMD_SYSTEM_DIR, f"{unit_name}.d", dropin_name
+        )
+        try:
+            os.unlink(dropin_path)
+        except FileNotFoundError:
+            return
+        self.systemd_daemon_reload()
 
     def configure_http_gssproxy_conf(self, ipauser):
         ipautil.copy_template_file(
@@ -524,10 +587,14 @@ class RedHatTaskNamespace(BaseTaskNamespace):
         )
         os.chmod(paths.SYSTEMD_SYSTEM_GSSPROXY_IPA_CONF, 0o644)
         self.restore_context(paths.SYSTEMD_SYSTEM_GSSPROXY_IPA_CONF)
+        self.configure_service_protect_system_dropin(
+            "gssproxy.service", ["/run", "/tmp"]
+        )
         self.systemd_daemon_reload()
 
     def remove_gssproxy_service_ipa_conf(self):
         """Remove the systemd drop-in of IPA for gssproxy"""
+        self.remove_service_protect_system_dropin("gssproxy.service")
         try:
             os.unlink(paths.SYSTEMD_SYSTEM_GSSPROXY_IPA_CONF)
         except FileNotFoundError:
@@ -566,6 +633,7 @@ class RedHatTaskNamespace(BaseTaskNamespace):
 
     def remove_httpd_service_ipa_conf(self):
         """Remove systemd config for httpd service of IPA"""
+        self.remove_service_protect_system_dropin("httpd.service")
         try:
             os.unlink(paths.SYSTEMD_SYSTEM_HTTPD_IPA_CONF)
         except OSError as e:
