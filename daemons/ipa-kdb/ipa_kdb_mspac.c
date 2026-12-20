@@ -1884,7 +1884,10 @@ krb5_error_code filter_logon_info(krb5_context context,
             krb5_klog_syslog(LOG_ERR, "PAC Info mismatch: domain = %s, "
                                       "expected domain SID = %s, "
                                       "found domain SID = %s",
-                                      domain->domain_name, domain->domain_sid,
+                                      domain->domain_name,
+                                      domain->domain_sid
+                                          ? domain->domain_sid
+                                          : "<unset>",
                                       domstr ? domstr : "<failed to display>");
             talloc_free(domstr);
             return EINVAL;
@@ -1893,6 +1896,13 @@ krb5_error_code filter_logon_info(krb5_context context,
 
     /* At this point we may have changed the domain we look at, */
     /* check netbios/flat name */
+    if (domain->flat_name == NULL ||
+        info->info->info3.base.logon_domain.string == NULL) {
+        krb5_klog_syslog(LOG_ERR, "PAC Info mismatch: domain = %s, "
+                                  "missing flat name or logon domain",
+                                  domain->domain_name);
+        return EINVAL;
+    }
     if (strcasecmp(info->info->info3.base.logon_domain.string,
                    domain->flat_name) != 0) {
         krb5_klog_syslog(LOG_ERR, "PAC Info mismatch: domain = %s, "
@@ -2892,6 +2902,21 @@ ipadb_mspac_get_trusted_domains(struct ipadb_context *ipactx)
         if (ret && t[n].domain_sid != NULL) {
             ret = EINVAL;
             goto done;
+        }
+
+        if (t[n].domain_sid != NULL && ipactx->mspac->domsid.num_auths != 0 &&
+            dom_sid_check(&ipactx->mspac->domsid, &t[n].domsid, true)) {
+            krb5_klog_syslog(LOG_ERR, "Trusted domain %s has the same SID (%s) "
+                                      "as the local domain, ignoring",
+                                      t[n].domain_name, t[n].domain_sid);
+            free(t[n].domain_name);
+            free(t[n].flat_name);
+            free(t[n].domain_sid);
+            memset(&t[n], 0, sizeof(t[n]));
+            ipactx->mspac->num_trusts--;
+            ldap_memfree(dnstr);
+            dnstr = NULL;
+            continue;
         }
 
         ret = ipadb_ldap_attr_to_strlist(lc, le, "ipaNTAdditionalSuffixes",
