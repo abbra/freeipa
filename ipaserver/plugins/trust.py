@@ -2675,7 +2675,7 @@ class trustdomain_find(LDAPSearch):
             return truncated
         trust_dn = self.obj.get_dn(args[0], trust_type='ad')
         trust_entry = ldap.get_entry(trust_dn)
-        blocklist = trust_entry.get('ipantsidblacklistincoming')
+        blocklist = trust_entry.get('ipantsidblacklistincoming') or ()
         for entry in entries:
             sid = entry.get('ipanttrusteddomainsid', [None])[0]
             if sid is None:
