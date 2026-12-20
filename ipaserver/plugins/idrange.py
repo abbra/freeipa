@@ -27,12 +27,14 @@ from ipaplatform import services
 from ipapython.dn import DN
 
 if api.env.in_server:
+    from ipaserver.dcerpc_common import TrustDomainValidator
     try:
         import ipaserver.dcerpc
         _dcerpc_bindings_installed = True
     except ImportError:
         _dcerpc_bindings_installed = False
 else:
+    TrustDomainValidator = None
     _dcerpc_bindings_installed = False
 
 
@@ -342,19 +344,46 @@ class idrange(LDAPObject):
                             'of the defined range is not allowed'))
 
     def get_domain_validator(self):
-        if not _dcerpc_bindings_installed:
-            raise errors.NotFound(reason=_('Cannot perform SID validation '
-                'without Samba 4 support installed. Make sure you have '
-                'installed server-trust-ad sub-package of IPA on the server'))
-
-        domain_validator = ipaserver.dcerpc.DomainValidator(self.api)
+        if _dcerpc_bindings_installed:
+            domain_validator = ipaserver.dcerpc.DomainValidator(self.api)
+        elif TrustDomainValidator is not None:
+            domain_validator = TrustDomainValidator(self.api)
+        else:
+            raise errors.NotFound(
+                reason=_('Cannot perform SID validation '
+                         'without server-side trust support'))
 
         if not domain_validator.is_configured():
-            raise errors.NotFound(reason=_('Cross-realm trusts are not '
-                'configured. Make sure you have run ipa-adtrust-install '
-                'on the IPA server first'))
+            raise errors.NotFound(
+                reason=_('Cross-realm trusts are not '
+                         'configured on the IPA server'))
 
         return domain_validator
+
+    def is_ipa_trust_sid(self, sid):
+        """Return True if *sid* belongs to an IPA-to-IPA trust."""
+        if not sid:
+            return False
+        ldap = self.backend
+        container_dn = DN(self.api.env.container_adtrusts, self.api.env.basedn)
+        sid_filter = ldap.make_filter_from_attr('ipanttrusteddomainsid', sid)
+        flt = ldap.combine_filters(
+            ['(objectclass=ipaNTTrustedDomain)', sid_filter], '&')
+        try:
+            entries, _trunc = ldap.find_entries(
+                filter=flt,
+                attrs_list=['ipapartnertrusttype'],
+                base_dn=container_dn,
+                scope=ldap.SCOPE_ONELEVEL)
+        except errors.NotFound:
+            return False
+        for entry in entries:
+            ptype = entry.single_value.get('ipapartnertrusttype', '')
+            if isinstance(ptype, bytes):
+                ptype = ptype.decode('utf-8', errors='replace')
+            if ptype.lower().startswith('ipa-'):
+                return True
+        return False
 
     def validate_trusted_domain_sid(self, sid):
 
@@ -452,13 +481,24 @@ class idrange_add(LDAPCreate):
                     error=_('Specified trusted domain name could not be '
                             'found.'))
 
-        # ipaNTTrustedDomainSID attribute set, this is AD Trusted domain range
+        # ipaNTTrustedDomainSID attribute set: AD/IPA Trusted domain range
         if is_set('ipanttrusteddomainsid'):
             entry_attrs['objectclass'].append('ipatrustedaddomainrange')
+            is_ipa_trust = self.obj.is_ipa_trust_sid(
+                entry_attrs['ipanttrusteddomainsid'])
 
-            # Default to ipa-ad-trust if no type set
+            # Default to ipa-ad-trust-posix for IPA-to-IPA trusts,
+            # ipa-ad-trust otherwise
             if not is_set('iparangetype'):
-                entry_attrs['iparangetype'] = 'ipa-ad-trust'
+                entry_attrs['iparangetype'] = (
+                    'ipa-ad-trust-posix' if is_ipa_trust else 'ipa-ad-trust')
+
+            if is_ipa_trust and (
+                    entry_attrs['iparangetype'] != 'ipa-ad-trust-posix'):
+                raise errors.ValidationError(
+                    name='ID Range setup',
+                    error=_('Only ipa-ad-trust-posix range type is allowed '
+                            'for IPA-to-IPA trusts'))
 
             if entry_attrs['iparangetype'] == 'ipa-ad-trust':
                 if not is_set('ipabaserid'):
@@ -738,6 +778,14 @@ class idrange_mod(LDAPUpdate):
                     error=_('Options dom-sid and secondary-rid-base cannot '
                             'be used together'))
             range_type = old_attrs['iparangetype'][0]
+            dom_sid = (entry_attrs.get('ipanttrusteddomainsid')
+                       or old_attrs.single_value.get('ipanttrusteddomainsid'))
+            if (self.obj.is_ipa_trust_sid(dom_sid)
+                    and range_type != 'ipa-ad-trust-posix'):
+                raise errors.ValidationError(
+                    name='ID Range setup',
+                    error=_('Only ipa-ad-trust-posix range type is allowed '
+                            'for IPA-to-IPA trusts'))
             if range_type == 'ipa-ad-trust':
                 if not in_updated_attrs('ipabaserid'):
                     raise errors.ValidationError(

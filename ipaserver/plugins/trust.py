@@ -833,7 +833,12 @@ def add_range(myapi, trustinstance, range_name, dom_sid, *keys, **options):
     # Second, options given via the CLI options take precedence to discovery
     if options.get('range_type', None):
         range_type = options.get('range_type', None)
-    elif options.get('trust_type') == 'ipa':
+        if is_ipa_trust and range_type != 'ipa-ad-trust-posix':
+            raise errors.ValidationError(
+                name=_('id range type'),
+                error=_('Only ipa-ad-trust-posix is allowed for '
+                        '--range-type when adding an IPA trust.'))
+    elif is_ipa_trust:
         # IPA-to-IPA trusts use POSIX ID ranges so that the trusted
         # deployment's users and groups resolve consistently on both
         # sides of the trust
@@ -1469,8 +1474,11 @@ ipa idrange-del before retrying the command with the desired range type.
                 )
             )
 
-        # Detect domain clash with the remote deployment
-        if self.api.env.domain.lower() == trusted_realm_domain.lower():
+        # Detect domain or realm clash with the remote deployment
+        local_realm = getattr(self.api.env, 'realm', None)
+        if (self.api.env.domain.lower() == trusted_realm_domain.lower()
+                or (local_realm
+                    and local_realm.upper() == trusted_realm_domain.upper())):
             raise errors.ValidationError(
                 name=_('domain'),
                 error=_('Cannot establish a trust to a deployment in the '
@@ -1562,6 +1570,18 @@ ipa idrange-del before retrying the command with the desired range type.
             raise errors.ValidationError(
                 name='otp', error=_('OTP is only supported for IPA trusts'))
 
+        if options.get('trust_type') not in (None, 'ipa'):
+            if options.get('trusted_sid'):
+                raise errors.ValidationError(
+                    name='trusted_sid',
+                    error=_('The --trusted-sid option is only supported '
+                            'for IPA-to-IPA trusts (--type ipa)'))
+            if options.get('trusted_ranges'):
+                raise errors.ValidationError(
+                    name='trusted_ranges',
+                    error=_('The --trusted-ranges option is only supported '
+                            'for IPA-to-IPA trusts (--type ipa)'))
+
         # The AD path is Samba-based and needs the full information
         # about the remote domain
         if options['trust_type'] == 'ad':
@@ -1646,6 +1666,25 @@ ipa idrange-del before retrying the command with the desired range type.
                     error=_('The --ca-chain option is only supported '
                             'for IPA-to-IPA trusts (--type ipa)'))
 
+        if options.get('trusted_ranges') and (
+                options.get('base_id') or options.get('range_size')):
+            raise errors.ValidationError(
+                name='trusted_ranges',
+                error=_('Cannot be combined with --base-id or --range-size'))
+
+        if options.get('trust_type') == 'ipa' and options.get('trusted_sid'):
+            sid = options['trusted_sid']
+            if not ipa_trust_kdb.DOMAIN_SID_RE.fullmatch(sid):
+                raise errors.ValidationError(
+                    name='trusted_sid',
+                    error=_('Not the SID of a domain'))
+            local_sid = domain_sid(self.api.Command.trustconfig_show)
+            if local_sid and sid == local_sid:
+                raise errors.ValidationError(
+                    name='trusted_sid',
+                    error=_('Cannot use the local domain SID as the '
+                            'trusted domain SID'))
+
         if self.realm_admin:
             return True, options['trust_type']
 
@@ -1695,6 +1734,16 @@ ipa idrange-del before retrying the command with the desired range type.
                     'exclude --base-id/--range-size options from the command.'
                 )
             )
+        if old_range and options.get('trust_type') == 'ipa' and options.get(
+                'trusted_ranges'):
+            raise errors.ValidationError(
+                name=_('id range'),
+                error=_(
+                    'An id range already exists for this trust. '
+                    'You should either delete the old range, or '
+                    'exclude --trusted-ranges from the command.'
+                )
+            )
 
         # AD trusts require the SID of the remote domain, the remote
         # domain was already populated by validate_options. IPA-to-IPA
@@ -1728,6 +1777,16 @@ ipa idrange-del before retrying the command with the desired range type.
                             'trusted domain must be created manually.'
                         )
                     )
+
+            if (options.get('trust_type') == 'ipa'
+                    and old_range_type != 'ipa-ad-trust-posix'):
+                raise errors.ValidationError(
+                    name=_('range type'),
+                    error=_(
+                        'Existing ID range for an IPA trust must have type '
+                        'ipa-ad-trust-posix (found %(type)s). Please remove '
+                        'the old range first.'
+                    ) % dict(type=old_range_type))
 
             if range_type and range_type != old_range_type:
                 raise errors.ValidationError(

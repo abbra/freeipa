@@ -602,9 +602,31 @@ def establish_ipa_trust(api, remote_domain, secret, direction,
     """
     env = api.env
     realm = env.realm
-    remote_realm = remote_domain.upper()
+    remote_realm = remote_domain.rstrip('.').upper()
+    if (remote_domain.rstrip('.').lower() == env.domain.rstrip('.').lower()
+            or remote_realm == realm.upper()):
+        raise errors.ValidationError(
+            name='domain',
+            error=_('Cannot establish a trust to the local domain or realm'))
+
+    if not secret:
+        raise errors.ValidationError(
+            name='trust_secret',
+            error=_('Trust secret must not be empty'))
+
+    valid_dir_mask = LSA_TRUST_DIRECTION_INBOUND | LSA_TRUST_DIRECTION_OUTBOUND
+    if not direction or (direction & ~valid_dir_mask):
+        raise errors.ValidationError(
+            name='direction',
+            error=_('Invalid trust direction %r') % (direction,))
+
     local_flatname = make_netbios_name(realm)
     remote_flatname = make_netbios_name(remote_domain)
+    if remote_flatname.upper() == local_flatname.upper():
+        raise errors.ValidationError(
+            name='domain',
+            error=_('Trusted domain NetBIOS name %(flat)s collides with the '
+                    'local domain NetBIOS name') % dict(flat=remote_flatname))
 
     container_dn = DN(env.container_adtrusts, env.basedn)
     tdo_dn = DN(('cn', remote_domain), container_dn)
@@ -617,6 +639,46 @@ def establish_ipa_trust(api, remote_domain, secret, direction,
             message=_('The %s container is missing; the server needs to '
                       'be updated (ipa-server-upgrade) before IPA-to-IPA '
                       'trusts can be established') % container_dn)
+
+    if sid is not None:
+        if not DOMAIN_SID_RE.fullmatch(sid):
+            raise errors.ValidationError(
+                name='trusted_sid',
+                error=_('Not the SID of a domain'))
+        try:
+            local_cifs = ldap.get_entry(
+                DN(('cn', env.domain), env.container_cifsdomains, env.basedn),
+                ['ipantsecurityidentifier'])
+            local_sid = local_cifs.single_value.get('ipantsecurityidentifier')
+            if isinstance(local_sid, bytes):
+                local_sid = local_sid.decode('utf-8', errors='replace')
+            if local_sid and local_sid == sid:
+                raise errors.ValidationError(
+                    name='trusted_sid',
+                    error=_('Trusted domain SID cannot match the local '
+                            'domain SID'))
+        except errors.NotFound:
+            pass
+        sid_filter = ldap.make_filter_from_attr(
+            'ipanttrusteddomainsid', sid)
+        flt = ldap.combine_filters(
+            ['(objectclass=ipaNTTrustedDomain)', sid_filter], '&')
+        try:
+            existing, _trunc = ldap.find_entries(
+                filter=flt,
+                attrs_list=['cn'],
+                base_dn=container_dn,
+                scope=ldap.SCOPE_ONELEVEL)
+            for entry in existing:
+                other_cn = str(entry.single_value.get('cn', ''))
+                if other_cn.lower() != remote_domain.lower():
+                    raise errors.ValidationError(
+                        name='trusted_sid',
+                        error=_('Trusted domain SID %(sid)s is already used '
+                                'by trust %(name)s') % dict(
+                                    sid=sid, name=other_cn))
+        except errors.NotFound:
+            pass
 
     fallback_gid = _get_fallback_gid(ldap, env)
 

@@ -334,3 +334,15 @@ class TrustDomainValidator:
         raise errors.NotFound(
             reason=_("Anchor '%(anchor)s' could not be resolved.")
             % dict(anchor=sid))
+
+    def get_sid_from_domain_name(self, name):
+        """Return SID string for a trusted domain by DNS or flat name."""
+        if not name:
+            return None
+        needle = name.lower()
+        for info in self.get_trusted_domains().values():
+            dns_dom = (info.get('dns_domain') or '').lower()
+            flat = (info.get('flatname') or '').lower()
+            if needle in (dns_dom, flat):
+                return info.get('sid')
+        return None
