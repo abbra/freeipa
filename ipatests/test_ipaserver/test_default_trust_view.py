@@ -213,7 +213,8 @@ class TestTrustDomainValidator:
         validator = dcerpc_common.TrustDomainValidator(self._make_api())
         assert validator.is_configured() is True
 
-        assert validator.get_domain_by_sid(self.DOM_SID, exact_match=True) == 'b.test'
+        assert validator.get_domain_by_sid(
+            self.DOM_SID, exact_match=True) == 'b.test'
         assert validator.get_domain_by_sid(self.USER_SID) == 'b.test'
         assert validator.is_trusted_domain_sid_valid(self.DOM_SID) is True
         assert validator.is_trusted_domain_sid_valid(self.USER_SID) is False
@@ -242,10 +243,14 @@ class TestTrustDomainValidator:
         with mock.patch.object(dcerpc_common, 'pysss_nss_idmap', fake_sss), \
              mock.patch.object(
                  dcerpc_common, 'pysss_type_key_translation_dict', fake_map):
-            assert validator.get_trusted_domain_object_sid('buser@b.test') == self.USER_SID
-            assert validator.get_trusted_domain_object_type('buser@b.test') == 'both'
-            assert validator.get_trusted_domain_object_type(self.USER_SID) == 'both'
-            assert validator.get_trusted_domain_object_from_sid(self.USER_SID) == 'buser@b.test'
+            assert validator.get_trusted_domain_object_sid(
+                'buser@b.test') == self.USER_SID
+            assert validator.get_trusted_domain_object_type(
+                'buser@b.test') == 'both'
+            assert validator.get_trusted_domain_object_type(
+                self.USER_SID) == 'both'
+            assert validator.get_trusted_domain_object_from_sid(
+                self.USER_SID) == 'buser@b.test'
 
 
 class TestIdviewsWithoutDcerpc:
@@ -292,7 +297,9 @@ class TestIdviewsWithoutDcerpc:
         fake_api.env.container_cifsdomains = DN(('cn', 'ad'), ('cn', 'etc'))
         fake_api.env.container_trusts = DN(('cn', 'trusts'))
         fake_api.Backend.ldap2 = fake_ldap
-        fake_api.Object.__getitem__.return_value.get_dn.return_value = DN(('uid', 'buser@b.test'))
+        fake_api.Object.__getitem__.return_value.get_dn.return_value = (
+            DN(('uid', 'buser@b.test'))
+        )
 
         fake_sss = SimpleNamespace(
             SID_KEY='sid',
