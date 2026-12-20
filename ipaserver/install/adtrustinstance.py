@@ -962,9 +962,9 @@ class ADTRUSTInstance(service.Service):
                   "plugins changes into account",
                   self.__restart_dirsrv)
         self.step("adding fallback group", self.__add_fallback_group)
+        self.step("adding Default Trust View",
+                  self.__add_default_trust_view)
         if self.fulltrust:
-            self.step("adding Default Trust View",
-                      self.__add_default_trust_view)
             self.step("setting SELinux booleans",
                       self.__configure_selinux_for_smbd)
             self.step("starting CIFS services", self.__start)

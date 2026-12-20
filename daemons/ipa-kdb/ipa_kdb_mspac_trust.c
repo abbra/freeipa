@@ -508,9 +508,9 @@ ipadb_check_trust_view_override(krb5_context context,
     kerr = ipadb_simple_search(ipactx, basedn, LDAP_SCOPE_SUBTREE, filter,
                                attrs, &res);
     if (kerr == KRB5_KDB_NOENTRY) {
-        /* The Default Trust View is created by ipa-adtrust-install. Without
-         * it, as in a deployment that trusts only other IPA deployments,
-         * no override can exist. */
+        /* Default Trust View is created by default on new deployments and
+         * upgrades, but older not-yet-upgraded deployments may lack it;
+         * without it, no override can exist. */
         kerr = 0;
         goto end;
     }

@@ -148,19 +148,15 @@ class update_default_trust_view(Updater):
                                    self.api.env.basedn)
 
         default_trust_view_entry = [
-            dict(attr='objectclass', value='top'),
-            dict(attr='objectclass', value='ipaIDView'),
-            dict(attr='cn', value='Default Trust View'),
-            dict(attr='description', value='Default Trust View for AD users. '
-                 'Should not be deleted.'),
+            dict(attr='objectclass', value=b'top'),
+            dict(attr='objectclass', value=b'ipaIDView'),
+            dict(attr='cn', value=b'Default Trust View'),
+            dict(attr='description',
+                 value=b'Default Trust View for trusted domain users. '
+                 b'Should not be deleted.'),
         ]
 
-        # First, see if trusts are enabled on the server
-        if not self.api.Command.adtrust_is_enabled()['result']:
-            logger.debug('AD Trusts are not enabled on this server')
-            return False, []
-
-        # Second, make sure the Default Trust View does not exist yet
+        # Make sure the Default Trust View does not exist yet
         try:
             ldap.get_entry(default_trust_view_dn)
         except errors.NotFound:
@@ -169,8 +165,8 @@ class update_default_trust_view(Updater):
             logger.debug('Default Trust View already present on this server')
             return False, []
 
-        # We have a server with AD trust support without Default Trust View.
-        # Create the Default Trust View entry.
+        # Create the Default Trust View entry so trusted domain overrides
+        # work on all deployments (both AD and IPA-IPA trusts).
 
         update = {
             'dn': default_trust_view_dn,

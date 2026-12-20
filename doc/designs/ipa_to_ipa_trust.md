@@ -413,14 +413,13 @@ What FreeIPA adds on top of kuipa's exchange:
   overlaps one of ours is refused by the directory, as any other. The
   full-credentials flow reads the other deployment's ranges with
   `idrange-find` and gives it ours the same way.
-* **`ipa-adtrust-install` is still needed on both sides, for now.** The
-  KDC checks the PAC of a cross-realm ticket against its own MS-PAC
-  configuration, which `ipa-adtrust-install` creates: the local domain's NT
-  attributes, the fallback primary group and the Default Trust View. Without
-  them the KDC answers HANDLE_AUTHDATA to every cross-realm ticket. Only the
-  last one is optional by now: a missing Default Trust View means no ID
-  override of the trusted user, and no longer fails the ticket. Creating the
-  rest without Samba is future work; the trust itself involves no Samba.
+* **Common trust infrastructure and Default Trust View.** Initial
+  deployment (`ipa-server-install` / `ipa-replica-install`) and upgrade
+  create the local domain's NT attributes, the fallback primary group and
+  the Default Trust View by default, while `ipa-adtrust-install` sets up
+  Samba only when Active Directory trust is needed. ID overrides in the
+  Default Trust View work for IPA-to-IPA trusts without Samba or
+  `ipa-adtrust-install`.
 * **Tickets through a capaths entry.** SSSD writes a `[capaths]` entry for
   every trusted domain it finds, which makes a client get a TGT of the
   trusted realm from the trusted realm's KDC, with the PAC of the client's

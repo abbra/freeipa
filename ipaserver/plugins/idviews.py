@@ -43,6 +43,8 @@ from ipalib.util import (normalize_sshpubkey, validate_sshpubkey,
     convert_sshpubkey_post)
 
 from ipapython.dn import DN
+import ipaserver
+from ipaserver import dcerpc_common
 
 _dcerpc_bindings_installed = False
 
@@ -52,6 +54,12 @@ if api.env.in_server:
         _dcerpc_bindings_installed = True
     except ImportError:
         pass
+
+
+def _get_domain_validator(api_instance):
+    if _dcerpc_bindings_installed:
+        return ipaserver.dcerpc.DomainValidator(api_instance)
+    return dcerpc_common.TrustDomainValidator(api_instance)
 
 __doc__ = _("""
 ID Views
@@ -612,24 +620,23 @@ def resolve_object_to_anchor(ldap, obj_type, obj, fallback_to_ldap):
 
     # If not successful, try looking up the object in the trusted domain
     try:
-        if _dcerpc_bindings_installed:
-            domain_validator = ipaserver.dcerpc.DomainValidator(api)
-            if domain_validator.is_configured():
-                sid = domain_validator.get_trusted_domain_object_sid(obj,
-                        fallback_to_ldap=fallback_to_ldap)
+        domain_validator = _get_domain_validator(api)
+        if domain_validator.is_configured():
+            sid = domain_validator.get_trusted_domain_object_sid(
+                obj, fallback_to_ldap=fallback_to_ldap)
 
-                # We need to verify that the object type is correct
-                type_correct = verify_trusted_domain_object_type(
-                        domain_validator, obj_type, sid)
+            # We need to verify that the object type is correct
+            type_correct = verify_trusted_domain_object_type(
+                domain_validator, obj_type, sid)
 
-                if type_correct:
-                    # There is no domain prefix since SID contains information
-                    # about the domain
-                    return SID_ANCHOR_PREFIX + sid
+            if type_correct:
+                # There is no domain prefix since SID contains information
+                # about the domain
+                return SID_ANCHOR_PREFIX + sid
 
-    except errors.ValidationError:
-        # Domain validator raises Validation Error if object name does not
-        # contain domain part (either NETBIOS\ prefix or @domain.name suffix)
+    except (errors.ValidationError, errors.NotFound):
+        # Domain validator raises ValidationError if object name does not
+        # contain domain part or cannot be resolved
         pass
 
     # No acceptable object was found
@@ -677,20 +684,23 @@ def resolve_anchor_to_object_name(ldap, obj_type, anchor):
         # Parse the SID out from the anchor
         sid = anchor[len(SID_ANCHOR_PREFIX):].strip()
 
-        if _dcerpc_bindings_installed:
-            domain_validator = ipaserver.dcerpc.DomainValidator(api)
-            if domain_validator.is_configured():
+        domain_validator = _get_domain_validator(api)
+        if domain_validator.is_configured():
+            try:
                 name = domain_validator.get_trusted_domain_object_from_sid(sid)
 
                 # We need to verify that the object type is correct
                 type_correct = verify_trusted_domain_object_type(
-                        domain_validator, obj_type, name)
+                    domain_validator, obj_type, name)
 
                 if type_correct:
                     return name
-        else:
-            # Without the DCERPC bindings the sid is not resolvable, return
-            # ipaAnchorUUID
+            except (errors.NotFound, errors.ValidationError):
+                pass
+
+        if not _dcerpc_bindings_installed:
+            # Fall back to ipaOriginalUid stored on the override entry
+            # in Default Trust View when SSSD/DCERPC resolution fails
             _dn = DN(("cn", api.packages[0].idviews.DEFAULT_TRUST_VIEW_NAME),
                      api.env.container_views + api.env.basedn)
             try:
@@ -699,8 +709,8 @@ def resolve_anchor_to_object_name(ldap, obj_type, anchor):
                                                 object_class="ipaUserOverride",
                                                 attrs_list=["ipaoriginaluid"],
                                                 base_dn=_dn)
-                return entry.single_value("ipaoriginaluid")
-            except (errors.EmptyResult, errors.NotFound):
+                return entry.single_value["ipaoriginaluid"]
+            except (errors.EmptyResult, errors.NotFound, KeyError):
                 pass
 
     # No acceptable object was found
