@@ -2343,6 +2343,27 @@ def purge_host_keytab(realm):
             realm, paths.KRB5_KEYTAB)
 
 
+def read_join_password(options):
+    """Return the password or enrollment string from -w, -W or stdin."""
+    password = options.password
+    if not password and options.prompt_password:
+        if options.unattended and not sys.stdin.isatty():
+            password = sys.stdin.readline().rstrip('\r\n')
+        elif options.unattended:
+            raise ScriptError(
+                "Password must be provided in non-interactive mode",
+                rval=CLIENT_INSTALL_ERROR)
+        else:
+            try:
+                password = getpass.getpass("Password: ")
+            except EOFError:
+                password = None
+    if not password:
+        raise ScriptError(
+            "Password must be provided.", rval=CLIENT_INSTALL_ERROR)
+    return password
+
+
 def install_check(options):
     global hostname
     global hostname_source
@@ -2528,6 +2549,34 @@ def install_check(options):
             "You can not specify --no-dnssec-validation option without the"
             "--dns-over-tls option.")
 
+    # The join credential is read before discovery: an enrollment string
+    # names the realm, which discovery then verifies instead of guessing.
+    options.join_password = None
+    options.kuipa_enrollment = None
+    if (not options.on_master and options.principal is None
+            and options.keytab is None and options.pkinit_identity is None
+            and (options.password or options.prompt_password)):
+        options.join_password = read_join_password(options)
+        if options.join_password.startswith('ipa-ku'):
+            if options.force_join:
+                raise ScriptError(
+                    "An enrollment string cannot be used with "
+                    "--force-join.",
+                    rval=CLIENT_INSTALL_ERROR)
+            fields = options.join_password.split(':')
+            if fields[0] != 'ipa-ku1' or len(fields) < 5 or not fields[1]:
+                raise ScriptError(
+                    "Unsupported or malformed enrollment string.",
+                    rval=CLIENT_INSTALL_ERROR)
+            if options.realm_name and options.realm_name != fields[1]:
+                raise ScriptError(
+                    "The provided realm name [{}] does not match the "
+                    "enrollment string's realm [{}]".format(
+                        options.realm_name, fields[1]),
+                    rval=CLIENT_INSTALL_ERROR)
+            options.realm_name = fields[1]
+            options.kuipa_enrollment = options.join_password
+
     # Create the discovery instance
     ds = discovery.IPADiscovery()
 
@@ -2577,6 +2626,11 @@ def install_check(options):
         if options.domain:
             cli_domain = options.domain
             cli_domain_source = 'Provided as option'
+        elif options.kuipa_enrollment:
+            # shortcut: assumes the DNS domain is the lower-cased realm; pass
+            # --domain when it is not.
+            cli_domain = options.realm_name.lower()
+            cli_domain_source = 'Derived from the enrollment string realm'
         elif options.unattended:
             raise ScriptError(
                 "Unable to discover domain, not provided on command line",
@@ -2593,6 +2647,7 @@ def install_check(options):
         ret = ds.search(
             domain=cli_domain,
             servers=options.server,
+            realm=options.realm_name,
             hostname=hostname,
             ca_cert_path=get_cert_path(options.ca_cert_file))
 
@@ -3174,33 +3229,12 @@ def _install(options, tdict):
                 )
             finally:
                 remove_file(paths.CA_BUNDLE_PEM)
-        elif options.password or options.prompt_password:
-            password = options.password
-            if not password and options.prompt_password:
-                if options.unattended and not sys.stdin.isatty():
-                    password = sys.stdin.readline().rstrip('\r\n')
-                elif options.unattended:
-                    raise ScriptError(
-                        "Password must be provided in non-interactive mode",
-                        rval=CLIENT_INSTALL_ERROR)
-                else:
-                    try:
-                        password = getpass.getpass("Password: ")
-                    except EOFError:
-                        password = None
-            if not password:
-                raise ScriptError(
-                    "Password must be provided.", rval=CLIENT_INSTALL_ERROR)
-            nolog = (password,)
-            if password.startswith('ipa-ku'):
-                if options.force_join:
-                    raise ScriptError(
-                        "An enrollment string cannot be used with "
-                        "--force-join.",
-                        rval=CLIENT_INSTALL_ERROR)
-                kuipa_enrollment = password
+        elif options.join_password:
+            nolog = (options.join_password,)
+            if options.kuipa_enrollment:
+                kuipa_enrollment = options.kuipa_enrollment
             else:
-                join_args.extend(("-w", password))
+                join_args.extend(("-w", options.join_password))
 
         env['KRB5CCNAME'] = os.environ['KRB5CCNAME'] = ccache_name
         os.environ['KRB5_CONFIG'] = env['KRB5_CONFIG']
