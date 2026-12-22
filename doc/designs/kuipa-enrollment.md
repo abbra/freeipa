@@ -56,9 +56,12 @@ On a configured server, `ipa host-add client12.ipa.test --random` returns both a
 password and an enrollment string containing that password. Transfer the string securely
 to the client. It is a credential, not a public identifier.
 
-Run `ipa-client-install --domain ipa.test --server replica1.ipa.test -W` and enter the
-enrollment string at the password prompt. In unattended mode `-W` reads the string from
-standard input. The installer invokes kuipa, checks the realm against the pinned anchor,
+Run `ipa-client-install -W` and enter the enrollment string at the password prompt. In
+unattended mode `-W` reads the string from standard input. The installer reads the string
+before discovery, so the string alone is enough: its realm is forced on discovery, which
+must find a server of that realm, and when DNS discovery finds no domain the installer
+assumes the lower-cased realm (pass `--domain` or `--server` when that is wrong). It then
+invokes kuipa, checks the realm against the pinned anchor,
 then continues normal client configuration. A failed kuipa join does not fall back to
 `ipa-join`. Ordinary passwords, Kerberos credentials and keytabs retain their existing paths.
 Uninstalling a kuipa-enrolled client runs `kuipa leave` first, restoring any
@@ -170,9 +173,11 @@ and seal administration are also implemented; other workflows below remain propo
 
 1. Run `ipa host-add client12.ipa.test --random` and deliver its enrollment string to the
    host through a secure channel.
-2. Run `ipa-client-install --domain ipa.test --server replica1.ipa.test -W`, and enter the
-   string when prompted. For unattended installation, pipe the string into the same `-W`
-   option rather than exposing it in process arguments.
+2. Run `ipa-client-install -W`, and enter the string when prompted; `--domain` and
+   `--server` are needed only where DNS discovery cannot find the realm's servers. For
+   unattended installation, pipe the string into the same `-W` option rather than
+   exposing it in process arguments. A `--realm` that differs from the string's realm
+   is refused.
 3. Check the host's keytab and pinned anchors. The string and OTP are single-use credentials.
 
 ### Enrolling an IPA server itself
