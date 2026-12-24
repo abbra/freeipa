@@ -6457,7 +6457,7 @@ arg: Str('cn', cli_name='name')
 option: Str('version?')
 output: Output('result')
 command: trust_add/1
-args: 1,21,3
+args: 1,22,3
 arg: Str('cn', cli_name='realm')
 option: Str('addattr*', cli_name='addattr')
 option: Flag('all', autofill=True, cli_name='all', default=False)
@@ -6465,6 +6465,7 @@ option: Int('base_id?', cli_name='base_id')
 option: Bool('bidirectional?', cli_name='two_way', default=False)
 option: Str('ca_chain?', cli_name='ca_chain')
 option: Bool('external?', cli_name='external', default=False)
+option: Str('kuipa_confirm?', cli_name='kuipa_confirm')
 option: Password('kuipa_invitation?', cli_name='kuipa_invitation', confirm=False)
 option: Password('otp?', confirm=False)
 option: Bool('outbound?', default=False)

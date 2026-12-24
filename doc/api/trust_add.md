@@ -27,11 +27,19 @@ and give you the invitation, and you run
 ipa trust-add DOMAIN --kuipa-invitation --server=SERVER
 on a server here, SERVER being a server of the other deployment. The
 kuipa daemons of both deployments then agree on the shared secret and
-record the requested trust direction, each in its own directory. To finish
-the trust in the deployment that issued the invitation, its administrator runs
-ipa trust-add DOMAIN --type ipa
-which only sets the ID range of the users of the trusted domain; it does
-not change the trust secret when no credentials or secret are given.
+the requested trust direction. This deployment records the trust and
+prints a confirmation code; the deployment that issued the invitation
+holds the trust pending until its administrator confirms it. Tell them
+the code yourself, by a channel where they know it is you (it need not be
+secret). To finish the trust there, they run
+ipa trust-add DOMAIN --type ipa --kuipa-confirm CODE
+which records the trust if the code matches, and sets the ID range of the
+users of the trusted domain. A code that does not match records nothing:
+check the code and the domain, and if they are right, someone else may
+have used the invitation. Without --kuipa-confirm,
+ipa trust-add DOMAIN --type ipa only sets the ID range of a trust kuipa
+already recorded; it does not change the trust secret when no credentials
+or secret are given.
 
 Note that if the command was previously run with a specific range type,
 or with automatic detection of the range type, and you want to configure a
@@ -61,6 +69,7 @@ ipa idrange-del before retrying the command with the desired range type.
 * trusted_sid : :ref:`Str<Str>`
 * trusted_ranges : :ref:`Str<Str>`
 * kuipa_invitation : :ref:`Password<Password>`
+* kuipa_confirm : :ref:`Str<Str>`
 * trust_secret : :ref:`Password<Password>`
 * base_id : :ref:`Int<Int>`
 * range_size : :ref:`Int<Int>`

@@ -337,28 +337,49 @@ sequenceDiagram
     AdminA->>ApiA: ipa trust-add b.test --kuipa-invitation --server=ipa1.b.test
     ApiA->>KA: oddjob kuipa_establish_trust (invitation on stdin)
     KA->>KB: advertisement of B, verified with the invitation's anchor
-    KA->>KB: POST /ipa/ku/trust/{kid}: ML-KEM, sealed with the invitation secret,<br/>signed by a server of A
-    Note over KB: uses up the invitation, derives the trust secret,<br/>records the trust in B's directory
+    KA->>KB: POST /ipa/ku/trust/{kid}: ML-KEM to B's trust key, carrying the invitation secret,<br/>A's anchors and delegation, signed by a server of A
+    Note over KB: uses up the invitation, derives the trust secret<br/>and the confirmation code, keeps the trust pending
     KB-->>KA: ML-KEM response
-    Note over KA: derives the same trust secret,<br/>records the trust in A's directory
-    AdminB->>ApiB: ipa trust-add a.test --type ipa
+    Note over KA: derives the same trust secret and code,<br/>records the trust in A's directory
+    KA-->>AdminA: confirmation code NNNN-NNNN
+    AdminA-->>AdminB: confirmation code, out of band (authentic, need not be secret)
+    AdminB->>ApiB: ipa trust-add a.test --type ipa --kuipa-confirm NNNN-NNNN
+    ApiB->>KB: oddjob kuipa_confirm_trust
+    Note over KB: code matches: records the trust in B's directory
     Note over ApiB: ID range of A's users, trust type
 ```
+
+The request is sealed to one of B's trust keys, not with the invitation
+secret: the secret travels inside it, and B recognises it by the hash it
+stored. B verifies A's delegation with the anchors the request itself
+carries, because B has no other record of A. Whoever holds the invitation
+before A therefore gets B to accept *their* anchors under A's name, and a
+recorded trust would let them mint cross-realm tickets of B's users. So B
+records nothing until its administrator confirms the exchange with the code
+A's side printed. Both sides derive the code from the exchange's shared
+secrets, its transcript and both realms' anchors as each side saw them: a
+code A's administrator reads out matches only the exchange A itself
+finished. kuipa proves this in its Tamarin model
+(`contrib/tamarin/trust.spthy`, `ConfirmedPartnerIsGenuine`), which has
+no rule for an attacker holding B's trust key and re-sealing A's request.
 
 What FreeIPA adds on top of kuipa's exchange:
 
 * **Front end.** `ipa trust-invite [--days] [--two-way=true]` asks kuipad for an
   invitation; `ipa trust-add DOMAIN --kuipa-invitation --server=SERVER
   [--two-way=true]` has kuipad establish the trust offered by the invitation
-  through SERVER, a server of the inviting deployment. Both commands default
+  through SERVER, a server of the inviting deployment, and prints the
+  confirmation code in its summary; `ipa trust-add DOMAIN --type ipa
+  --kuipa-confirm CODE` on the inviting deployment confirms it. Both commands default
   to one-way; both administrators must specify `--two-way=true` for a two-way
   trust. A direction mismatch is refused. In the default one-way trust, users
   of the inviting deployment B can authenticate to services in A, but not
   vice versa. The API worker cannot read kuipad's key ring, so
-  both go through oddjob helpers (`org.freeipa.kuipa-trust-invitation`,
-  `org.freeipa.kuipa-establish-trust`) that run kuipad as root; the helpers
+  all go through oddjob helpers (`org.freeipa.kuipa-trust-invitation`,
+  `org.freeipa.kuipa-establish-trust`, `org.freeipa.kuipa-confirm-trust`)
+  that run kuipad as root; the helpers
   take their arguments on standard input, so the invitation never shows in a
-  process list. Both commands need the Replication Administrators
+  process list. The commands need the Replication Administrators
   privilege, like every command that calls a root helper. The invitation's
   realm must be the upper-cased DOMAIN.
   Earlier prototype invitations and requests lacked the direction field and
@@ -400,13 +421,30 @@ What FreeIPA adds on top of kuipa's exchange:
   size, under the same anchors as the SID; kuipad keeps them in its record
   of the partner (`ipaKUTrustedRealm`) and refreshes them from the partner's
   advertisement.
+* **The inviting side confirms.** kuipad of the inviting deployment keeps
+  the accepted trust as a pending value (`ipaKUTrustPending` on
+  `cn=trusts,cn=kuipa,cn=etc`: the partner, the direction, the trust
+  secret, a hash of the code and an expiry of 7 days), readable by the
+  kuipa daemons only. Nothing is in `cn=ad,cn=trusts` and nothing is
+  advertised until `trust-add --kuipa-confirm`: kuipad then deletes the
+  exact pending value, which only one server can do, and records the trust
+  as above; if recording fails the value is put back. A code that matches
+  no pending trust records nothing; if the code and domain are right,
+  someone else may have used the invitation: issue a new one. kuipad refuses to confirm a trust that would
+  replace an existing one of the same realm or domain, unless kuipa
+  recorded it and the partner keeps one of its anchors (a renewal); a TDO
+  kuipa did not record, such as an AD trust, is never replaced. The code is
+  only a check: it needs an authentic channel between the administrators,
+  such as a phone call, not a confidential one.
 * **ID ranges and trust type are IPA's.** kuipad does not make ID ranges.
   `trust-add --kuipa-invitation` creates, for the SID of the partner, one
   range of the trusted domain for each range the partner advertised
   (`B.TEST_id_range`, `B.TEST_id_range_2`, ...). On the side that issued the
-  invitation, the trust appears when the other side connects; its
-  administrator runs `ipa trust-add DOMAIN --type ipa` once, which makes the
-  ranges and sets the trust type, and changes nothing else. `--base-id` and
+  invitation, the trust is pending when the other side connects; its
+  administrator runs `ipa trust-add DOMAIN --type ipa --kuipa-confirm CODE`
+  once, which confirms the trust, makes the ranges and sets the trust type.
+  Without `--kuipa-confirm`, on a trust kuipa already recorded, it only
+  makes the ranges and sets the trust type. `--base-id` and
   `--range-size` give one range instead, and `--trusted-range BASE:SIZE`
   (with `--trust-secret`) any number; without any of them and without
   ranges a partner has no range, and `trust-add` says so. A range that
