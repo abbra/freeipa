@@ -45,8 +45,9 @@ class trust_add(MethodOverride):
         system.
 
         A trust to an IPA deployment (--type ipa) needs no credentials
-        when it is established with --kuipa-invitation, or when it only
-        completes a trust that kuipa recorded: nothing is prompted for
+        when it is established with --kuipa-invitation, or when it
+        confirms (--kuipa-confirm) or completes a trust that kuipa
+        recorded: nothing is prompted for
         unless --admin is given, and then only for its password.
         """
 
@@ -54,7 +55,8 @@ class trust_add(MethodOverride):
         realm_admin = kw.get('realm_admin')
         realm_passwd = kw.get('realm_passwd')
 
-        if trust_secret is None and kw.get('kuipa_invitation') is None:
+        if (trust_secret is None and kw.get('kuipa_invitation') is None
+                and kw.get('kuipa_confirm') is None):
             ipa_trust = kw.get('trust_type') == 'ipa'
             if realm_admin is None and not ipa_trust:
                 kw['realm_admin'] = self.prompt_param(

@@ -539,6 +539,11 @@ KUIPA_INVITATION_RE = re.compile(
     r'ipa-ku-trust1:(?P<realm>[A-Za-z0-9._-]+):[A-Za-z0-9_-]+:[23]:'
     r'[A-Za-z0-9_-]+')
 KUIPA_SERVER_RE = re.compile(r'[A-Za-z0-9._-]+')
+# The code kuipad prints when it uses an invitation, which the inviting
+# deployment confirms the trust with: 8 digits, NNNN-NNNN
+KUIPA_CODE_RE = re.compile(r'(?P<head>[0-9]{4})-?(?P<tail>[0-9]{4})')
+KUIPA_CODE_LINE_RE = re.compile(
+    r'^confirmation code: (?P<code>[0-9]{4}-[0-9]{4})$', re.MULTILINE)
 # establishing a trust makes network requests to the other deployment
 ODDJOB_TIMEOUT = 120
 
@@ -577,9 +582,52 @@ def kuipa_oddjob(method, *args):
 
 
 def kuipa_establish_trust(invitation, server, bidirectional=False):
-    """Have kuipad establish the trust offered by the invitation."""
-    kuipa_oddjob('kuipa_establish_trust', invitation, server,
-                 'true' if bidirectional else 'false')
+    """Have kuipad establish the trust offered by the invitation.
+
+    Returns the confirmation code, NNNN-NNNN, which the administrator of the
+    deployment that issued the invitation needs to confirm the trust there.
+    """
+    out = kuipa_oddjob('kuipa_establish_trust', invitation, server,
+                       'true' if bidirectional else 'false')
+    match = KUIPA_CODE_LINE_RE.search(out)
+    if match is None:
+        raise errors.ExecutionError(
+            message=_('kuipa established the trust but returned no '
+                      'confirmation code'))
+    return match.group('code')
+
+
+def kuipa_confirm_trust(domain, code):
+    """Have kuipad record the trust the deployment of `domain` established
+    with this deployment's invitation, confirmed by the code it printed."""
+    kuipa_oddjob('kuipa_confirm_trust', domain.lower(), code)
+
+
+def _normalize_kuipa_code(code):
+    """NNNN-NNNN from the code as typed, or a ValidationError"""
+    match = KUIPA_CODE_RE.fullmatch(code.strip().replace(' ', '-'))
+    if match is None:
+        raise errors.ValidationError(
+            name='kuipa_confirm',
+            error=_('Not a confirmation code: 8 digits, as NNNN-NNNN'))
+    return '%s-%s' % (match.group('head'), match.group('tail'))
+
+
+def _validate_kuipa_confirm(**options):
+    """Check the --kuipa-confirm form of trust-add, return the code"""
+    if options.get('trust_type') not in (None, 'ipa'):
+        raise errors.ValidationError(
+            name='kuipa_confirm',
+            error=_('Confirmation codes are only for trusts to IPA '
+                    'deployments (--type ipa)'))
+    for name in ('realm_admin', 'realm_passwd', 'otp', 'trust_secret',
+                 'kuipa_invitation', 'ca_chain', 'trusted_sid',
+                 'trusted_ranges', 'outbound'):
+        if options.get(name):
+            raise errors.ValidationError(
+                name=name,
+                error=_('Cannot be combined with --kuipa-confirm'))
+    return _normalize_kuipa_code(options['kuipa_confirm'])
 
 
 def _validate_kuipa_invitation(domain, **options):
@@ -1185,11 +1233,19 @@ and give you the invitation, and you run
   ipa trust-add DOMAIN --kuipa-invitation --server=SERVER
 on a server here, SERVER being a server of the other deployment. The
 kuipa daemons of both deployments then agree on the shared secret and
-record the requested trust direction, each in its own directory. To finish
-the trust in the deployment that issued the invitation, its administrator runs
-  ipa trust-add DOMAIN --type ipa
-which only sets the ID range of the users of the trusted domain; it does
-not change the trust secret when no credentials or secret are given.
+the requested trust direction. This deployment records the trust and
+prints a confirmation code; the deployment that issued the invitation
+holds the trust pending until its administrator confirms it. Tell them
+the code yourself, by a channel where they know it is you (it need not be
+secret). To finish the trust there, they run
+  ipa trust-add DOMAIN --type ipa --kuipa-confirm CODE
+which records the trust if the code matches, and sets the ID range of the
+users of the trusted domain. A code that does not match records nothing:
+check the code and the domain, and if they are right, someone else may
+have used the invitation. Without --kuipa-confirm,
+ipa trust-add DOMAIN --type ipa only sets the ID range of a trust kuipa
+already recorded; it does not change the trust secret when no credentials
+or secret are given.
 
 Note that if the command was previously run with a specific range type,
 or with automatic detection of the range type, and you want to configure a
@@ -1247,6 +1303,12 @@ ipa idrange-del before retrying the command with the desired range type.
                          'deployment with ipa trust-invite'),
                  confirm=False,
                  ),
+        Str('kuipa_confirm?',
+            cli_name='kuipa_confirm',
+            label=_('Confirmation code, NNNN-NNNN, that the trusted IPA '
+                    'deployment printed when it used the invitation of '
+                    'this deployment'),
+            ),
         Password('trust_secret?',
                  cli_name='trust_secret',
                  label=_('Shared secret for the trust'),
@@ -1292,6 +1354,10 @@ ipa idrange-del before retrying the command with the desired range type.
 
     msg_summary = _('Added trust for realm "%(value)s"')
     msg_summary_existing = _('Re-established trust to domain "%(value)s"')
+    msg_summary_kuipa = _(
+        'Added trust for realm "%(value)s". Confirmation code: %(code)s. '
+        'Give it to the administrator of %(value)s, who completes the trust '
+        'with: ipa trust-add %(local)s --type ipa --kuipa-confirm %(code)s')
 
     def _format_trust_attrs(self, result, **options):
 
@@ -1520,6 +1586,9 @@ ipa idrange-del before retrying the command with the desired range type.
         self.trustinstance = None
         if options.get('kuipa_invitation'):
             _validate_kuipa_invitation(trusted_realm_domain, **options)
+            options['trust_type'] = 'ipa'
+        if options.get('kuipa_confirm'):
+            _validate_kuipa_confirm(**options)
             options['trust_type'] = 'ipa'
         if options.get('outbound') and (
                 options.get('trust_type') != 'ipa'
@@ -1936,9 +2005,9 @@ ipa idrange-del before retrying the command with the desired range type.
             # the trusted domain object and the cross-realm principals,
             # in the layout of ipa_trust_kdb.py. Nothing is left to do
             # locally but the ID range.
-            kuipa_establish_trust(options['kuipa_invitation'],
-                                  options['realm_server'],
-                                  options.get('bidirectional', False))
+            code = kuipa_establish_trust(options['kuipa_invitation'],
+                                         options['realm_server'],
+                                         options.get('bidirectional', False))
             try:
                 self.obj.get_dn(domain)
             except errors.NotFound:
@@ -1946,6 +2015,17 @@ ipa idrange-del before retrying the command with the desired range type.
                     message=_('The trust was established, but the realm '
                               'that issued the invitation does not '
                               'advertise the domain %s') % domain)
+            ret = dict(value=pkey_to_value(domain, options), verified=True)
+            ret['summary'] = self.msg_summary_kuipa % dict(
+                value=ret['value'], code=code, local=self.api.env.domain)
+            return ret
+
+        if options.get('kuipa_confirm'):
+            # The other deployment used our invitation; kuipad here holds
+            # the trust pending until the code it printed confirms it.
+            # kuipad refuses to replace a trust it did not record.
+            kuipa_confirm_trust(
+                domain, _normalize_kuipa_code(options['kuipa_confirm']))
             return dict(value=pkey_to_value(domain, options), verified=True)
 
         trust_secret = options.get('trust_secret')
@@ -2058,8 +2138,11 @@ class trust_invite(Command):
     you trust, as you would an enrollment string. They use it with
     ipa trust-add --kuipa-invitation on a server of their deployment, which
     needs no credentials of this one. By default the other deployment trusts
-    this one; use --two-way on both commands for a two-way trust. Run
-    ipa trust-add DOMAIN --type ipa here afterwards to set the ID range.
+    this one; use --two-way on both commands for a two-way trust. Their
+    command prints a confirmation code: once they have told it to you, run
+    ipa trust-add DOMAIN --type ipa --kuipa-confirm CODE here, which records
+    the trust and sets the ID range. Until then this deployment does not
+    use the trust.
 
     EXAMPLES:
 
