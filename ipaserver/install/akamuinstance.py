@@ -388,8 +388,32 @@ class AkamuInstance(SimpleServiceInstance):
 
         sysupgrade.set_upgrade_state('akamu', 'installed', False)
 
+    def install_instance(self, ca):
+        """Install Akamu on a CA host that does not have it yet.
+
+        :param ca: a configured CAInstance for this host
+        """
+        self.fqdn = api.env.host
+        self.realm = api.env.realm
+        self.domain = api.env.domain
+
+        if not os.path.isfile(paths.AKAMU_RA_AGENT_PEM):
+            if ca.is_renewal_master():
+                request_ra_certificate(ca)
+            else:
+                # pylint: disable-next=cyclic-import
+                from ipaserver.install import cainstance
+                import_ra_key(kuipadinstance.fetch_key(
+                    cainstance.AKAMU_KEY, wait=300))
+
+        self.configure_instance(self.realm, self.fqdn, self.domain)
+
     def upgrade_instance(self, ca=None):
-        """Bring Akamu onto a pre-existing CA-enabled server (UC5).
+        """Refresh Akamu on a host where it is already installed.
+
+        Installs nothing: a host that never had Akamu (e.g. installed
+        with --no-akamu) stays without it; use ipa-akamu-install to
+        add it.
 
         :param ca: a configured CAInstance for this host, or None if this
             host doesn't have the CA role
@@ -397,30 +421,21 @@ class AkamuInstance(SimpleServiceInstance):
         if ca is None or not ca.is_configured():
             return  # not (or no longer) a CA host: nothing to do
 
-        installed = sysupgrade.get_upgrade_state("akamu", "installed")
-        if installed and not os.path.isfile(paths.AKAMU_CONF):
-            logger.warning(
-                "akamu config is missing, forcing reinstallation")
-            installed = False
+        if not sysupgrade.get_upgrade_state("akamu", "installed"):
+            return  # never installed: refresh-only
 
         self.fqdn = api.env.host
         self.realm = api.env.realm
         self.domain = api.env.domain
 
-        if not installed:
-            if not os.path.isfile(paths.AKAMU_RA_AGENT_PEM):
-                if ca.is_renewal_master():
-                    request_ra_certificate(ca)
-                else:
-                    logger.warning(
-                        "Akamu RA key is not shared with replicas; "
-                        "deferring Akamu deployment on this host")
-                    return
+        if not os.path.isfile(paths.AKAMU_CONF):
+            logger.warning(
+                "akamu config is missing, forcing reinstallation")
+            self.install_instance(ca)
+            return
 
-            self.configure_instance(self.realm, self.fqdn, self.domain)
-        else:
-            self._configure_akamu()
-            self._configure_gssproxy()
-            self._configure_httpd_proxy()
-            logger.info("Restarting akamu")
-            self.restart()
+        self._configure_akamu()
+        self._configure_gssproxy()
+        self._configure_httpd_proxy()
+        logger.info("Restarting akamu")
+        self.restart()
