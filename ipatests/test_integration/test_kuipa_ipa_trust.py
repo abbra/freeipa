@@ -8,7 +8,9 @@ client in each. With an invitation neither administrator has a credential in
 the other realm: B invites (ipa trust-invite), A answers
 (ipa trust-add --kuipa-invitation), and the kuipad of each realm derives the
 shared secret and records the trust in its own directory, in
-cn=ad,cn=trusts, where SSSD looks for it. With credentials, A's trust-add
+cn=ad,cn=trusts, where SSSD looks for it: A at once, B once its
+administrator confirms it with the code A printed
+(ipa trust-add --kuipa-confirm). With credentials, A's trust-add
 sets up both halves through B's API. Either way the users of B must resolve
 on the hosts of A with SSSD and tickets must cross.
 """
@@ -132,6 +134,26 @@ class TestKuipaIpaTrust(MultiDomainIntegrationTest):
         assert match, out
         return match.group(0)
 
+    def accept(self, invitation, two_way=False):
+        """A uses B's invitation; returns the confirmation code A prints"""
+        args = ['ipa', 'trust-add', self.trusted_master.domain.name,
+                '--type=ipa', '--kuipa-invitation',
+                '--server=' + self.trusted_master.hostname]
+        if two_way:
+            args.append('--two-way=true')
+        out = self.master.run_command(
+            args, stdin_text=invitation + '\n').stdout_text
+        match = re.search(r'Confirmation code: ([0-9]{4}-[0-9]{4})', out)
+        assert match, out
+        return match.group(1)
+
+    def confirm(self, code, raiseonerr=True):
+        """B's administrator confirms the trust with A's code, which also
+        sets the range of A's users and the trust type"""
+        return self.trusted_master.run_command(
+            ['ipa', 'trust-add', self.master.domain.name, '--type=ipa',
+             '--kuipa-confirm', code], raiseonerr=raiseonerr)
+
     @staticmethod
     def id_ranges(host, range_type):
         """(name, first ID, size) of the ID ranges of `range_type`"""
@@ -220,17 +242,29 @@ class TestKuipaIpaTrust(MultiDomainIntegrationTest):
                 '-s', 'base', 'cn')
 
     def test_establish_the_trust(self):
-        """A consumes B's invitation; both realms record the trust"""
+        """A consumes B's invitation; A records the trust, B once its
+        administrator confirms it with the code A printed"""
         invitation = self.invite(two_way=True)
-        self.master.run_command([
-            'ipa', 'trust-add', self.trusted_master.domain.name,
-            '--type=ipa', '--kuipa-invitation', '--two-way=true',
-            '--server=' + self.trusted_master.hostname],
-            stdin_text=invitation + '\n')
-        # B's trust exists since A's request; its administrator sets the
-        # range of A's users, and nothing else
-        self.trusted_master.run_command([
-            'ipa', 'trust-add', self.master.domain.name, '--type=ipa'])
+        code = self.accept(invitation, two_way=True)
+        b_trust = 'cn={},{}'.format(self.master.domain.name, TRUSTS_CONTAINER)
+        # B holds the trust pending: no trusted domain object, no keys
+        assert not ldapsearch(self.trusted_master, b_trust, '-s', 'base',
+                              'cn')
+        assert 'ipaKUTrustPending' in ldapsearch(
+            self.trusted_master, KUIPA_TRUSTS, '-s', 'base',
+            'ipaKUTrustPending')
+        # a code that is not A's records nothing
+        wrong = '{:04d}-{}'.format((int(code[:4]) + 1) % 10000, code[5:])
+        assert self.confirm(wrong, raiseonerr=False).returncode != 0
+        assert not ldapsearch(self.trusted_master, b_trust, '-s', 'base',
+                              'cn')
+        self.confirm(code)
+        assert ldapsearch(self.trusted_master, b_trust, '-s', 'base', 'cn')
+        assert 'ipaKUTrustPending' not in ldapsearch(
+            self.trusted_master, KUIPA_TRUSTS, '-s', 'base',
+            'ipaKUTrustPending')
+        # confirmed once only
+        assert self.confirm(code, raiseonerr=False).returncode != 0
 
     def check_invitation_direction_change_rejected(self, two_way):
         pairs = ((self.master, self.trusted_master),
@@ -398,14 +432,16 @@ class TestKuipaIpaTrust(MultiDomainIntegrationTest):
 
     def test_invitation_is_used_once(self):
         invitation = self.invite(two_way=True)
-        # the range of the trust exists since the first time
+        # the range of the trust exists since the first time; a renewal by
+        # the same realm, with the same anchors, may be confirmed
         args = ['ipa', 'trust-add', self.trusted_master.domain.name,
                 '--type=ipa', '--kuipa-invitation', '--two-way=true',
                 '--server=' + self.trusted_master.hostname]
-        self.master.run_command(args, stdin_text=invitation + '\n')
+        code = self.accept(invitation, two_way=True)
         again = self.master.run_command(
             args, stdin_text=invitation + '\n', raiseonerr=False)
         assert again.returncode != 0
+        self.confirm(code)
 
     def test_deleting_a_trust_removes_the_kuipa_partner(self):
         for host, other in ((self.master, self.trusted_master),
@@ -491,15 +527,7 @@ class TestKuipaIpaTrust(MultiDomainIntegrationTest):
             self.forget_ranges(host, other)
         try:
             if method == 'invitation':
-                invitation = self.invite()
-                self.master.run_command([
-                    'ipa', 'trust-add', self.trusted_master.domain.name,
-                    '--type=ipa', '--kuipa-invitation',
-                    '--server=' + self.trusted_master.hostname],
-                    stdin_text=invitation + '\n')
-                self.trusted_master.run_command([
-                    'ipa', 'trust-add', self.master.domain.name,
-                    '--type=ipa'])
+                self.confirm(self.accept(self.invite()))
             else:
                 self.master.run_command([
                     'ipa', 'trust-add', self.trusted_master.domain.name,
@@ -868,10 +896,14 @@ class TestKuipaDomainLevel(MultiDomainIntegrationTest):
                                   other.domain.realm + '_id_range'],
                                  raiseonerr=False)
 
-            b.run_command(['ipa', 'trust-add', a.domain.name, '--type=ipa',
-                           '--kuipa-invitation', '--server=' + a.hostname],
-                          stdin_text=invitation + '\n')
-            a.run_command(['ipa', 'trust-add', b.domain.name, '--type=ipa'])
+            out = b.run_command(
+                ['ipa', 'trust-add', a.domain.name, '--type=ipa',
+                 '--kuipa-invitation', '--server=' + a.hostname],
+                stdin_text=invitation + '\n').stdout_text
+            code = re.search(
+                r'Confirmation code: ([0-9]{4}-[0-9]{4})', out).group(1)
+            a.run_command(['ipa', 'trust-add', b.domain.name, '--type=ipa',
+                           '--kuipa-confirm', code])
             for host, other in pairs:
                 assert ldapsearch(host, 'cn={},{}'.format(
                     other.domain.name, TRUSTS_CONTAINER), '-s', 'base', 'cn')

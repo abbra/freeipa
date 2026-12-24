@@ -23,6 +23,8 @@ from ipaserver import trust_remote
 from ipaserver.plugins import trust as trust_mod
 
 INVITATION = 'ipa-ku-trust1:B.TEST:VGhpcyBpcyBhbiBhbmNob3I:2:c2VjcmV0LXNlY3JldA'
+ESTABLISHED = ('trusted realm B.TEST (domain b.test, servers ["ipa1.b.test"])\n'
+               'confirmation code: 0123-4567\n')
 
 
 def options(**extra):
@@ -117,11 +119,64 @@ class TestKuipaOddjob:
     @pytest.mark.parametrize('two_way', [False, True])
     def test_establish_passes_requested_direction(self, system_bus, two_way):
         _bus, iface = system_bus
-        iface.kuipa_establish_trust.return_value = (0, '', '')
-        trust_mod.kuipa_establish_trust(INVITATION, 'ipa1.b.test', two_way)
+        iface.kuipa_establish_trust.return_value = (0, ESTABLISHED, '')
+        assert trust_mod.kuipa_establish_trust(
+            INVITATION, 'ipa1.b.test', two_way) == '0123-4567'
         iface.kuipa_establish_trust.assert_called_once_with(
             INVITATION, 'ipa1.b.test', str(two_way).lower(),
             timeout=trust_mod.ODDJOB_TIMEOUT)
+
+    def test_establish_without_a_code_is_an_error(self, system_bus):
+        _bus, iface = system_bus
+        iface.kuipa_establish_trust.return_value = (
+            0, 'trusted realm B.TEST\n', '')
+        with pytest.raises(errors.ExecutionError, match='confirmation code'):
+            trust_mod.kuipa_establish_trust(INVITATION, 'ipa1.b.test')
+
+    def test_confirm_passes_domain_and_code(self, system_bus):
+        _bus, iface = system_bus
+        iface.kuipa_confirm_trust.return_value = (0, 'trusted realm A.TEST', '')
+        trust_mod.kuipa_confirm_trust('A.Test', '0123-4567')
+        iface.kuipa_confirm_trust.assert_called_once_with(
+            'a.test', '0123-4567', timeout=trust_mod.ODDJOB_TIMEOUT)
+
+    def test_a_refused_confirmation_reports_kuipad(self, system_bus):
+        _bus, iface = system_bus
+        iface.kuipa_confirm_trust.return_value = (
+            1, '', 'no pending trust with this domain and confirmation code')
+        with pytest.raises(errors.ExecutionError, match='no pending trust'):
+            trust_mod.kuipa_confirm_trust('a.test', '0123-4567')
+
+
+class TestValidateKuipaConfirm:
+    @pytest.mark.parametrize('code', [
+        '0123-4567', '01234567', ' 0123-4567 ', '0123 4567'])
+    def test_accepts_and_normalizes_a_code(self, code):
+        assert trust_mod._validate_kuipa_confirm(
+            kuipa_confirm=code) == '0123-4567'
+        assert trust_mod._validate_kuipa_confirm(
+            kuipa_confirm=code, trust_type='ipa') == '0123-4567'
+
+    @pytest.mark.parametrize('code', [
+        '', '0123-456', '0123-45678', '012a-4567', '0123--4567',
+        '0123-4567\nx', '\u0661\u0662\u0663\u0664-4567'])
+    def test_rejects_what_is_not_a_code(self, code):
+        with pytest.raises(errors.ValidationError):
+            trust_mod._validate_kuipa_confirm(kuipa_confirm=code)
+
+    @pytest.mark.parametrize('name', [
+        'realm_admin', 'realm_passwd', 'otp', 'trust_secret',
+        'kuipa_invitation', 'ca_chain', 'trusted_sid', 'trusted_ranges',
+        'outbound'])
+    def test_excludes_the_other_ways_to_establish_a_trust(self, name):
+        with pytest.raises(errors.ValidationError):
+            trust_mod._validate_kuipa_confirm(
+                kuipa_confirm='0123-4567', **{name: 'x'})
+
+    def test_only_for_ipa_trusts(self):
+        with pytest.raises(errors.ValidationError):
+            trust_mod._validate_kuipa_confirm(
+                kuipa_confirm='0123-4567', trust_type='ad')
 
 
 @pytest.mark.parametrize('two_way', [False, True])
@@ -141,6 +196,7 @@ def test_invite_passes_requested_direction(monkeypatch, two_way):
     ('invite', {}),
     ('add', {'trust_secret': 'secret'}),
     ('add', {'kuipa_invitation': INVITATION}),
+    ('add', {'kuipa_confirm': '0123-4567'}),
     ('add', {'realm_admin': 'admin', 'realm_passwd': 'password'}),
     ('add', {'realm_admin': 'admin', 'realm_passwd': 'password',
              'otp': '123456'}),
@@ -175,6 +231,51 @@ def test_ad_trust_does_not_check_domain_level(monkeypatch):
     with pytest.raises(errors.NotFound):
         trust_mod.trust_add._execute(command, 'b.test', trust_type='ad')
     command.api.Command.domainlevel_get.assert_not_called()
+
+
+def kuipa_command():
+    """A trust_add stand-in for execute_ipa's kuipa branches"""
+    command = SimpleNamespace(obj=mock.Mock(), api=mock.Mock(),
+                              realm_server='ipa1.b.test')
+    command.api.env.domain = 'a.test'
+    command.msg_summary_kuipa = trust_mod.trust_add.msg_summary_kuipa
+    return command
+
+
+def test_invitation_summary_tells_the_code(monkeypatch):
+    oddjob = mock.Mock(return_value=ESTABLISHED)
+    monkeypatch.setattr(trust_mod, 'kuipa_oddjob', oddjob)
+    ret = trust_mod.trust_add.execute_ipa(
+        kuipa_command(), False, 'b.test', kuipa_invitation=INVITATION,
+        realm_server='ipa1.b.test')
+    assert '0123-4567' in ret['summary']
+    assert ('ipa trust-add a.test --type ipa --kuipa-confirm 0123-4567'
+            in ret['summary'])
+
+
+def test_confirm_runs_kuipad_before_anything_else(monkeypatch):
+    oddjob = mock.Mock(return_value='trusted realm A.TEST')
+    monkeypatch.setattr(trust_mod, 'kuipa_oddjob', oddjob)
+    command = kuipa_command()
+    # B holds the trust pending: no trusted domain object yet
+    command.obj.get_dn.side_effect = errors.NotFound(reason='pending')
+    ret = trust_mod.trust_add.execute_ipa(
+        command, False, 'a.test', kuipa_confirm='01234567')
+    oddjob.assert_called_once_with('kuipa_confirm_trust', 'a.test',
+                                   '0123-4567')
+    assert ret['verified']
+
+
+def test_a_refused_confirmation_records_nothing(monkeypatch):
+    monkeypatch.setattr(trust_mod, 'kuipa_oddjob', mock.Mock(
+        side_effect=errors.ExecutionError(message='no pending trust')))
+    establish = mock.Mock()
+    monkeypatch.setattr(trust_mod.ipa_trust_kdb, 'establish_ipa_trust',
+                        establish)
+    with pytest.raises(errors.ExecutionError, match='no pending trust'):
+        trust_mod.trust_add.execute_ipa(
+            kuipa_command(), False, 'a.test', kuipa_confirm='0123-4567')
+    establish.assert_not_called()
 
 
 @pytest.mark.parametrize('options,direction', [
