@@ -52,9 +52,9 @@ the ACME-protocol analogue of what `certmonger`/`ipa-getcert` do today
 against Dogtag directly.
 
 **UC5 — Upgrade of an existing CA-enabled server.** `ipa-server-upgrade`
-deploys Akamu onto a server that already has the CA role but predates this
-feature, the same way `AhdapaInstance.upgrade_instance()` brings Ahdapa onto
-pre-existing servers.
+refreshes Akamu on a server where it is already installed. It does not
+install Akamu on a server that never had it (e.g. installed with
+`--no-akamu`); `ipa-akamu-install` adds it explicitly.
 
 ## How to Use
 
@@ -256,8 +256,9 @@ already does:
 - `replicainstall.py`: same guard, additionally conditioned on the replica
   actually installing the CA role.
 - `upgrade.py`: calls `AkamuInstance.upgrade_instance()` unconditionally;
-  it self-guards via sysupgrade state plus a local CA-presence check, the
-  same idiom as `AhdapaInstance.upgrade_instance()`.
+  it self-guards via sysupgrade state plus a local CA-presence check.
+  Unlike Ahdapa, Akamu's upgrade is refresh-only: a host that never had
+  Akamu stays without it, and `ipa-akamu-install` installs it explicitly.
 
 ## Feature Management
 
@@ -270,6 +271,7 @@ None. See [Non-goals](#non-goals-for-this-pass).
 | Command | Options |
 | --- | --- |
 | `ipa-server-install` / `ipa-replica-install` | `--no-akamu` (skip Akamu even when `--setup-ca` is given) |
+| `ipa-akamu-install` | Install Akamu on a CA-enabled host that does not have it |
 | `akamuctl` | Akamu's own admin CLI (Kerberos or mTLS); not a new FreeIPA command |
 
 ### Configuration
@@ -279,9 +281,9 @@ entirely installer-rendered, the same way `/etc/ahdapa/ahdapa.toml` is.
 
 ## Upgrade
 
-`ipa-server-upgrade` brings Akamu onto any server that already has the CA
-role but predates this feature (UC5), mirroring
-`AhdapaInstance.upgrade_instance()`.
+`ipa-server-upgrade` refreshes Akamu on servers where it is already
+installed (UC5). It does not install Akamu on servers that never had it;
+use `ipa-akamu-install` to add it to a CA-enabled host.
 
 ## Test plan
 
