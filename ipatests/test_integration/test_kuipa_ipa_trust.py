@@ -142,9 +142,17 @@ class TestKuipaIpaTrust(MultiDomainIntegrationTest):
         if two_way:
             args.append('--two-way=true')
         out = self.master.run_command(
-            args, stdin_text=invitation + '\n').stdout_text
-        match = re.search(r'Confirmation code: ([0-9]{4}-[0-9]{4})', out)
-        assert match, out
+            args, stdin_text=invitation + '\n', raiseonerr=False)
+        match = re.search(r'Confirmation code: ([0-9]{4}-[0-9]{4})',
+                          out.stdout_text)
+        if not match:
+            # the inviting realm's daemon logs the refusal reason; the
+            # client only ever sees an empty 403
+            journal = self.trusted_master.run_command(
+                ['journalctl', '-u', 'kuipad', '--since', '-5min'],
+                raiseonerr=False).stdout_text
+            assert False, 'no confirmation code:\n{}\n--- kuipad journal:\n{}' \
+                .format(out.stdout_text + out.stderr_text, journal)
         return match.group(1)
 
     def confirm(self, code, raiseonerr=True):
