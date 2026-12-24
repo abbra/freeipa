@@ -23,6 +23,12 @@
                   prepend_user_name="no"
                   argument_passing_method="stdin"/>
         </method>
+        <method name="kuipa_confirm_trust">
+          <helper exec="@ODDJOBDIR@/org.freeipa.kuipa-confirm-trust"
+                  arguments="2"
+                  prepend_user_name="no"
+                  argument_passing_method="stdin"/>
+        </method>
       </interface>
     </object>
   </service>

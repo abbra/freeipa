@@ -1,0 +1,15 @@
+#!/bin/sh
+# oddjob sends the arguments on standard input, one per line: the domain of
+# the realm that used this realm's trust invitation, and the confirmation
+# code its administrator passed on
+read -r domain
+read -r code
+case $domain in
+    ''|-*|*[!A-Za-z0-9.-]*) echo "invalid domain" >&2; exit 1 ;;
+esac
+case $code in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]) ;;
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) echo "not a confirmation code" >&2; exit 1 ;;
+esac
+exec /usr/libexec/kuipad confirm-trust --domain "$domain" --code "$code"

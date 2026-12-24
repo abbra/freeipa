@@ -19,6 +19,7 @@ dist_oddjob_SCRIPTS =				\
 	org.freeipa.kuipa-enrollment-string	\
 	org.freeipa.kuipa-trust-invitation	\
 	org.freeipa.kuipa-establish-trust	\
+	org.freeipa.kuipa-confirm-trust	\
 	$(NULL)
 
 nodist_oddjob_SCRIPTS =				\
