@@ -1,0 +1,134 @@
+# Copyright (C) 2026 FreeIPA Contributors, see 'COPYING' for license
+
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import pytest
+
+from ipaserver.install import akamuinstance, ipa_akamu_install
+
+
+def _make_install_tool(monkeypatch, installed=False, conf_present=False,
+                       ca_installed=True, ipa_configured=True):
+    ipa_akamu_install.AkamuInstall.make_parser()
+    monkeypatch.setattr(ipa_akamu_install, 'is_ipa_configured',
+                        lambda: ipa_configured)
+    monkeypatch.setattr(ipa_akamu_install.cainstance,
+                        'is_ca_installed_locally', lambda: ca_installed)
+    monkeypatch.setattr(ipa_akamu_install.sysupgrade, 'get_upgrade_state',
+                        lambda *args: installed)
+    monkeypatch.setattr(ipa_akamu_install.os.path, 'isfile',
+                        lambda path: conf_present)
+    monkeypatch.setattr(ipa_akamu_install, 'api', SimpleNamespace(
+        env=SimpleNamespace(host='server.example.test',
+                            realm='EXAMPLE.TEST',
+                            domain='example.test'),
+        Backend=SimpleNamespace(ldap2=SimpleNamespace())))
+    monkeypatch.setattr(ipa_akamu_install.installutils,
+                        'default_subject_base', lambda realm: 'O=%s' % realm)
+    monkeypatch.setattr(ipa_akamu_install.installutils,
+                        'default_ca_subject_dn', lambda subj: 'CN=%s' % subj)
+    return ipa_akamu_install.AkamuInstall(SimpleNamespace(), [])
+
+
+def test_install_refuses_when_ipa_not_configured(monkeypatch):
+    tool = _make_install_tool(monkeypatch, ipa_configured=False)
+    assert tool.run() == 2
+
+
+def test_install_refuses_when_ca_not_installed(monkeypatch):
+    tool = _make_install_tool(monkeypatch, ca_installed=False)
+    assert tool.run() == 3
+
+
+def test_install_refuses_when_already_installed(monkeypatch):
+    tool = _make_install_tool(monkeypatch, installed=True)
+    assert tool.run() == 4
+
+
+def test_install_refuses_when_config_present(monkeypatch):
+    tool = _make_install_tool(monkeypatch, conf_present=True)
+    assert tool.run() == 4
+
+
+def test_install_calls_install_instance(monkeypatch):
+    tool = _make_install_tool(monkeypatch)
+    fake_ca = SimpleNamespace()
+    fake_akamu = SimpleNamespace()
+    with patch.object(ipa_akamu_install.cainstance, 'CAInstance',
+                      return_value=fake_ca), \
+            patch.object(ipa_akamu_install.akamuinstance, 'AkamuInstance',
+                         return_value=fake_akamu) as akamu_cls, \
+            patch.object(ipa_akamu_install.api, 'bootstrap', create=True), \
+            patch.object(ipa_akamu_install.api, 'finalize', create=True), \
+            patch.object(ipa_akamu_install.sysrestore, 'FileStore',
+                         return_value=SimpleNamespace()), \
+            patch.object(ipa_akamu_install.api.Backend.ldap2, 'connect',
+                         create=True), \
+            patch.object(fake_akamu, 'install_instance', create=True) as install:
+        assert tool.run() == 0
+        akamu_cls.assert_called_once()
+        install.assert_called_once_with(fake_ca)
+
+
+def test_upgrade_is_refresh_only_when_never_installed(monkeypatch):
+    monkeypatch.setattr(akamuinstance.sysupgrade, 'get_upgrade_state',
+                        lambda *args: False)
+    monkeypatch.setattr(akamuinstance, 'api', SimpleNamespace(
+        env=SimpleNamespace(host='server.example.test',
+                            realm='EXAMPLE.TEST',
+                            domain='example.test')))
+    ca = SimpleNamespace(is_configured=lambda: True)
+    instance = akamuinstance.AkamuInstance()
+    configure = Mock()
+    monkeypatch.setattr(instance, 'configure_instance', configure)
+    monkeypatch.setattr(instance, 'install_instance', Mock())
+    monkeypatch.setattr(instance, '_configure_akamu', Mock())
+    monkeypatch.setattr(instance, 'restart', Mock())
+    instance.upgrade_instance(ca=ca)
+    configure.assert_not_called()
+    instance.install_instance.assert_not_called()
+    instance.restart.assert_not_called()
+
+
+def test_upgrade_reinstalls_when_config_missing(monkeypatch):
+    monkeypatch.setattr(akamuinstance.sysupgrade, 'get_upgrade_state',
+                        lambda *args: True)
+    monkeypatch.setattr(akamuinstance, 'api', SimpleNamespace(
+        env=SimpleNamespace(host='server.example.test',
+                            realm='EXAMPLE.TEST',
+                            domain='example.test')))
+    monkeypatch.setattr(akamuinstance.os.path, 'isfile', lambda path: False)
+    ca = SimpleNamespace(is_configured=lambda: True)
+    instance = akamuinstance.AkamuInstance()
+    install = Mock()
+    monkeypatch.setattr(instance, 'install_instance', install)
+    monkeypatch.setattr(instance, '_configure_akamu', Mock())
+    monkeypatch.setattr(instance, 'restart', Mock())
+    instance.upgrade_instance(ca=ca)
+    install.assert_called_once_with(ca)
+
+
+def test_upgrade_refreshes_when_installed(monkeypatch):
+    monkeypatch.setattr(akamuinstance.sysupgrade, 'get_upgrade_state',
+                        lambda *args: True)
+    monkeypatch.setattr(akamuinstance, 'api', SimpleNamespace(
+        env=SimpleNamespace(host='server.example.test',
+                            realm='EXAMPLE.TEST',
+                            domain='example.test')))
+    monkeypatch.setattr(akamuinstance.os.path, 'isfile', lambda path: True)
+    ca = SimpleNamespace(is_configured=lambda: True)
+    instance = akamuinstance.AkamuInstance()
+    configure_akamu = Mock()
+    configure_gssproxy = Mock()
+    configure_httpd = Mock()
+    restart = Mock()
+    monkeypatch.setattr(instance, '_configure_akamu', configure_akamu)
+    monkeypatch.setattr(instance, '_configure_gssproxy', configure_gssproxy)
+    monkeypatch.setattr(instance, '_configure_httpd_proxy', configure_httpd)
+    monkeypatch.setattr(instance, 'restart', restart)
+    instance.upgrade_instance(ca=ca)
+    configure_akamu.assert_called_once()
+    configure_gssproxy.assert_called_once()
+    configure_httpd.assert_called_once()
+    restart.assert_called_once()
