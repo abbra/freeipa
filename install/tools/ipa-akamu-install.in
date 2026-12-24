@@ -1,0 +1,8 @@
+#!/usr/bin/python3
+#
+# Copyright (C) 2026 FreeIPA Contributors, see 'COPYING' for license.
+#
+
+from ipaserver.install.ipa_akamu_install import AkamuInstall
+
+AkamuInstall.run_cli()

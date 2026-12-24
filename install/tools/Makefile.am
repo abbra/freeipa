@@ -36,6 +36,7 @@ dist_noinst_DATA =		\
 	ipa-pki-retrieve-key.in	\
 	ipa-pki-wait-running.in	\
 	ipa-acme-manage.in	\
+	ipa-akamu-install.in	\
 	ipa-subids.in	\
 	ipa-migrate.in	\
 	$(NULL)
@@ -67,6 +68,7 @@ nodist_sbin_SCRIPTS =		\
 	ipa-cert-fix		\
 	ipa-idrange-fix		\
 	ipa-acme-manage		\
+	ipa-akamu-install	\
 	ipa-migrate	\
 	$(NULL)
 

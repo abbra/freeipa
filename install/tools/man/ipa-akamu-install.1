@@ -1,0 +1,27 @@
+.\"
+.\" Copyright (C) 2026 FreeIPA Contributors, see 'COPYING' for license
+.\"
+.TH "ipa-akamu-install" "1" "Dec 24 2026" "IPA" "IPA Manual Pages"
+.SH "NAME"
+ipa\-akamu\-install \- Install Akamu on a CA-enabled IPA server
+.SH "SYNOPSIS"
+ipa\-akamu\-install [options]
+.SH "DESCRIPTION"
+
+Use the \fIipa-akamu-install\fR command to install Akamu on a CA-enabled
+IPA server that was installed with \fI--no-akamu\fR, or that predates
+Akamu. Akamu is not installed by \fIipa-server-upgrade\fR; this command
+is the explicit way to add it.
+
+Akamu requires the CA role on this host. Run it as root on a server
+where IPA and the CA are already installed, and where Akamu is not
+already installed. Reconfiguring an already-installed Akamu is left to
+\fIipa-server-upgrade\fR.
+
+.SH "OPTIONS"
+.TP
+\fB-v, --verbose\fR
+Print debugging information
+.TP
+\fB--log-file FILE\fR
+Log to the given file

@@ -30,6 +30,7 @@ dist_man1_MANS = 			\
 	ipa-cert-fix.1			\
 	ipa-idrange-fix.1		\
 	ipa-acme-manage.1		\
+	ipa-akamu-install.1		\
 	ipa-migrate.1			\
 	$(NULL)
 

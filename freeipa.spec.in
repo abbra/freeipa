@@ -1718,6 +1718,7 @@ fi
 %{_sbindir}/ipa-cert-fix
 %{_sbindir}/ipa-idrange-fix
 %{_sbindir}/ipa-acme-manage
+%{_sbindir}/ipa-akamu-install
 %{_sbindir}/ipa-migrate
 %if 0%{?fedora} >= 38
 %{bash_completions_dir}/ipa-migrate
@@ -1806,6 +1807,7 @@ fi
 %{_mandir}/man1/ipa-cert-fix.1*
 %{_mandir}/man1/ipa-idrange-fix.1*
 %{_mandir}/man1/ipa-acme-manage.1*
+%{_mandir}/man1/ipa-akamu-install.1*
 %{_mandir}/man1/ipa-migrate.1*
 
 
