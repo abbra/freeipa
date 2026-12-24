@@ -133,15 +133,18 @@ add:aci:(target = "ldap:///cn=seals,cn=kuipa,cn=etc,$SUFFIX")(targetattr = "obje
 remove:aci:(target = "ldap:///cn=$FQDN,cn=masters,cn=ipa,cn=etc,$SUFFIX")(targetattr = "ipaKUServerEscrowKey")(version 3.0; acl "kuipa daemon $FQDN sets its escrow key"; allow (write, read, search, compare) userdn = "ldap:///krbprincipalname=ipa-ku/$FQDN@$REALM,cn=services,cn=accounts,$SUFFIX";)
 add:aci:(target = "ldap:///cn=$FQDN,cn=masters,cn=ipa,cn=etc,$SUFFIX")(targetattr = "ipaKUServerEscrowKey")(version 3.0; acl "kuipa daemon $FQDN sets its escrow key"; allow (write, read, search, compare) userdn = "ldap:///krbprincipalname=ipa-ku/$FQDN@$REALM,cn=services,cn=accounts,$SUFFIX";)
 
-# Trusts: an invitation is consumed by deleting one exact value, so the group
-# gets write (add + delete) on those two attributes only. The trust itself is
+# Trusts: an invitation, and a pending trust awaiting its confirmation code,
+# are consumed by deleting one exact value, so the daemons get write (add +
+# delete) on those attributes only. A pending trust holds the trust secret:
+# no one else may read ipaKUTrustPending. The trust itself is
 # recorded as ipa trust-add records one: a trusted domain object under
 # cn=ad,cn=trusts, which SSSD reads, with the cross-realm krbtgt principals
 # as its children, given keys with KEYTAB_GET as ipa-getkeytab -P does. The
 # ACI sits on cn=ad,cn=trusts and covers its subtree. Daemons add and replace
 # but never delete: a trust is removed with ipa trust-del.
 remove:aci:(target = "ldap:///cn=trusts,cn=kuipa,cn=etc,$SUFFIX")(targetattr = "ipaKUTrustInvitation || ipaKUTrustedRealm")(version 3.0; acl "kuipa daemons manage trust invitations and partners"; allow (write, read, search, compare) userdn = "ldap:///krbprincipalname=ipa-ku/*@$REALM,cn=services,cn=accounts,$SUFFIX";)
-add:aci:(target = "ldap:///cn=trusts,cn=kuipa,cn=etc,$SUFFIX")(targetattr = "ipaKUTrustInvitation || ipaKUTrustedRealm")(version 3.0; acl "kuipa daemons manage trust invitations and partners"; allow (write, read, search, compare) userdn = "ldap:///krbprincipalname=ipa-ku/*@$REALM,cn=services,cn=accounts,$SUFFIX";)
+remove:aci:(target = "ldap:///cn=trusts,cn=kuipa,cn=etc,$SUFFIX")(targetattr = "ipaKUTrustInvitation || ipaKUTrustedRealm || ipaKUTrustPending")(version 3.0; acl "kuipa daemons manage trust invitations and partners"; allow (write, read, search, compare) userdn = "ldap:///krbprincipalname=ipa-ku/*@$REALM,cn=services,cn=accounts,$SUFFIX";)
+add:aci:(target = "ldap:///cn=trusts,cn=kuipa,cn=etc,$SUFFIX")(targetattr = "ipaKUTrustInvitation || ipaKUTrustedRealm || ipaKUTrustPending")(version 3.0; acl "kuipa daemons manage trust invitations and partners"; allow (write, read, search, compare) userdn = "ldap:///krbprincipalname=ipa-ku/*@$REALM,cn=services,cn=accounts,$SUFFIX";)
 
 remove:aci:(target = "ldap:///cn=*,cn=kerberos,$SUFFIX")(targetfilter = "(objectClass=krbPrincipal)")(targetattr = "objectClass || cn || krbPrincipalName || krbCanonicalName || krbPrincipalKey || krbPasswordExpiration")(version 3.0; acl "kuipa daemons create cross-realm krbtgt principals"; allow (add, write) userdn = "ldap:///krbprincipalname=ipa-ku/*@$REALM,cn=services,cn=accounts,$SUFFIX";)
 
