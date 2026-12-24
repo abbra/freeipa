@@ -29,12 +29,14 @@ from ipapython.dn import DN
 if api.env.in_server:
     from ipaserver.dcerpc_common import TrustDomainValidator
     try:
-        import ipaserver.dcerpc
+        import ipaserver.dcerpc as dcerpc_module
         _dcerpc_bindings_installed = True
     except ImportError:
+        dcerpc_module = None
         _dcerpc_bindings_installed = False
 else:
     TrustDomainValidator = None
+    dcerpc_module = None
     _dcerpc_bindings_installed = False
 
 
@@ -345,7 +347,7 @@ class idrange(LDAPObject):
 
     def get_domain_validator(self):
         if _dcerpc_bindings_installed:
-            domain_validator = ipaserver.dcerpc.DomainValidator(self.api)
+            domain_validator = dcerpc_module.DomainValidator(self.api)
         elif TrustDomainValidator is not None:
             domain_validator = TrustDomainValidator(self.api)
         else:
