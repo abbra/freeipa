@@ -62,7 +62,9 @@ flowchart LR
 
 The verification URI is Ahdapa's issuer on the server that started the
 flow (`https://<server>/idp/device`), so the browser, B's polls and the
-session all meet on one server without a shared session store.
+session all meet on one server without a shared session store. If a request
+reaches another server, Ahdapa forwards it to the one that started the flow
+(`distributed_mode = "forwarding"`).
 
 ## Kerberos sequence
 
@@ -108,7 +110,7 @@ sequenceDiagram
 | I → B | RFC 8628 fields + `confirmation_required`, `confirmation_code_length`, `confirmation_code_charset` |
 | K → C PA-152 challenge | `oauth2 {"v":2,"delivery":"page","verification_uri":…,"user_code":…,"confirmation":{"length":6,"charset":"alphanumeric"},"expires_in":…}` |
 | C → K second AS-REQ | PA-152 = `oauth2-confirm <code>` (version 1 clients: empty) |
-| K → B | Access-Request with `Proxy-State` (device code state) and `User-Password` (the code) |
+| K → B | Access-Request with `Proxy-State` (opaque token of the device code state) and `User-Password` (the code) |
 | B → I token request | `device_code` grant + `confirmation_code` |
 | B → K Access-Accept | `Reply-Message` = `oauth2 {"v":2,"indicators":["idp-confirmed",…]}` |
 
@@ -116,6 +118,11 @@ I's token endpoint answers `confirmation_required` (approved, no code),
 `invalid_confirmation` (wrong code, attempts left), `access_denied`
 (attempts exhausted, denied, reported, or another account tried a hinted
 request) and `expired_token`; B answers each with Access-Reject.
+
+B keeps the device code state on the server, in `/run/ipa/otpd-state`, and
+gives K only a random token for it. The token is bound to the principal and
+works once, so after a wrong code the user starts a new login even though I
+would accept another attempt.
 
 **Fails closed.** A version 1 client ignores `v` and `confirmation` and
 sends an empty PA-152. B then has no code, I never issues a token, and the
