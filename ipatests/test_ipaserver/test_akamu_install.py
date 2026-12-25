@@ -68,10 +68,13 @@ def test_install_calls_install_instance(monkeypatch):
                          return_value=SimpleNamespace()), \
             patch.object(ipa_akamu_install.api.Backend.ldap2, 'connect',
                          create=True), \
+            patch.object(ipa_akamu_install.service,
+                         'sync_services_state') as sync, \
             patch.object(fake_akamu, 'install_instance', create=True) as install:
         assert tool.run() == 0
         akamu_cls.assert_called_once()
         install.assert_called_once_with(fake_ca)
+        sync.assert_called_once_with('server.example.test')
     assert fake_ca.subject_base == 'O=Custom'
     assert fake_ca.ca_subject == 'CN=My CA'
 
