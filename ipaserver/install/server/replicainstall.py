@@ -1347,7 +1347,7 @@ def install(installer):
     # installers consume these keys.
     config.kuipa_keys = cainstance.fetch_kuipa_keys(
         setup_ca=ca_enabled, setup_kra=kra_enabled,
-        setup_akamu=not options.no_akamu)
+        setup_akamu=options.setup_ca and not options.no_akamu)
 
     # We need to point to the master when certmonger asks for
     # a DS or HTTP certificate.
