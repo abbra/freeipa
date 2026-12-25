@@ -477,3 +477,5 @@ class AkamuInstance(SimpleServiceInstance):
         self._configure_httpd_proxy()
         logger.info("Restarting akamu")
         self.restart()
+        # akamu's restart alone does not pick up the rewritten proxy config
+        services.knownservices.httpd.reload_or_restart()
