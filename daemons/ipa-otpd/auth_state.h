@@ -17,6 +17,8 @@
 #define AUTH_STATE_SHARD_MAX 16
 #define AUTH_STATE_TOTAL_MAX (256 * AUTH_STATE_SHARD_MAX)
 
+/* Whether data has the format of an issued token; it need not be valid. */
+int auth_state_is_token(const void *data, size_t len);
 int auth_state_issue(const char *state_dir, const char *method,
                      const void *principal, size_t principal_len,
                      const void *payload, size_t payload_len,
