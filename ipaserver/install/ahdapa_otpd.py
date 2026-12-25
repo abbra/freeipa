@@ -47,6 +47,21 @@ def otpd_client_id(fqdn):
     return '{}{}'.format(OTPD_CLIENT_PREFIX, fqdn)
 
 
+def oidc_child_supports_darc():
+    """Whether SSSD on this KDC host can act as ahdapa's DARC client.
+
+    Asks oidc_child itself, as a version check would miss backports. The
+    KDC plugin comes from the same package. This says nothing about SSSD on
+    Kerberos clients, and nothing may relax the confirmation based on what a
+    client claims: in the attack DARC stops, the attacker runs the client.
+    """
+    if not os.path.exists(paths.OIDC_CHILD):
+        return False
+    result = ipautil.run([paths.OIDC_CHILD, '--help'],
+                         raiseonerr=False, capture_output=True)
+    return '--confirmation-input' in result.output
+
+
 def _b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b'=').decode('ascii')
 
