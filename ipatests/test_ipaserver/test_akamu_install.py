@@ -209,7 +209,11 @@ def test_upgrade_refreshes_when_installed(monkeypatch):
     monkeypatch.setattr(instance, '_configure_gssproxy', configure_gssproxy)
     monkeypatch.setattr(instance, '_configure_httpd_proxy', configure_httpd)
     monkeypatch.setattr(instance, 'restart', restart)
+    httpd = Mock()
+    monkeypatch.setattr(akamuinstance.services, 'knownservices',
+                        SimpleNamespace(httpd=httpd))
     instance.upgrade_instance(ca=ca)
+    httpd.reload_or_restart.assert_called_once()
     configure_akamu.assert_called_once()
     configure_gssproxy.assert_called_once()
     configure_httpd.assert_called_once()
