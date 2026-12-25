@@ -11,7 +11,7 @@ import secrets
 import tempfile
 
 import ipalib.constants
-from ipalib import api, x509
+from ipalib import api, errors, x509
 from ipalib.install import certmonger
 from ipaplatform import services
 from ipaplatform.constants import constants as platformconstants
@@ -49,6 +49,25 @@ def _get_akamu_user():
 # rest of the Akamu service, which additionally needs HTTP_KEYTAB/httpd/
 # gssproxy to exist first.
 # ---------------------------------------------------------------------------
+
+def find_akamu_servers(conn):
+    """Return the names of all servers with Akamu, in any service state.
+
+    Unlike masters.find_providing_servers(), this includes hidden servers
+    and servers still being installed: they hold the shared RA key as well.
+    """
+    try:
+        entries = conn.get_entries(
+            DN(api.env.container_masters, api.env.basedn),
+            filter=conn.make_filter(
+                {'objectClass': 'ipaConfigObject', 'cn': 'AKAMU'},
+                rules=conn.MATCH_ALL),
+            attrs_list=['cn'])
+    except errors.NotFound:
+        return set()
+    # entry DN shape: cn=AKAMU,cn=<fqdn>,cn=masters,$SUFFIX
+    return {entry.dn[1].value.lower() for entry in entries}
+
 
 def _ensure_akamu_state_dir():
     # The akamu package's own tmpfiles.d normally creates this with the
