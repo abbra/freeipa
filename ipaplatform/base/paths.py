@@ -518,6 +518,7 @@ class BasePathNamespace:
     )
     PAM_CONFIG = None
     PASSKEY_CHILD = '/usr/libexec/sssd/passkey_child'
+    OIDC_CHILD = '/usr/libexec/sssd/oidc_child'
     # these are specific to Debian-based distributions and are used to
     # configure the web server.
     A2ENMOD = None
