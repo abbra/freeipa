@@ -421,13 +421,18 @@ class AkamuInstance(SimpleServiceInstance):
         self.domain = api.env.domain
 
         if not os.path.isfile(paths.AKAMU_RA_AGENT_PEM):
-            if ca.is_renewal_master():
-                request_ra_certificate(ca)
-            else:
+            # A new certificate would lock out servers using the current one
+            if find_akamu_servers(api.Backend.ldap2) - {self.fqdn.lower()}:
                 # pylint: disable-next=cyclic-import
                 from ipaserver.install import cainstance
                 import_ra_key(kuipadinstance.fetch_key(
                     cainstance.AKAMU_KEY, wait=300))
+            elif ca.is_renewal_master():
+                request_ra_certificate(ca)
+            else:
+                raise RuntimeError(
+                    "No other server has Akamu. Install it on the CA "
+                    "renewal master first.")
 
         self.configure_instance(self.realm, self.fqdn, self.domain)
 
