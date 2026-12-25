@@ -77,7 +77,7 @@ sequenceDiagram
 
     C->>K: AS-REQ alice (FAST armor)
     K->>B: Access-Request (User-Name)
-    B->>I: device_authorization (private_key_jwt,<br/>login_hint=alice@REALM, confirmation_input=numeric,<br/>authorization_details krb5_tgt)
+    B->>I: device_authorization (private_key_jwt,<br/>login_hint=alice@REALM, confirmation_input=alphanumeric,<br/>authorization_details krb5_tgt)
     I-->>B: device_code, user_code, confirmation_required
     B-->>K: Access-Challenge (Proxy-State, oauth2 v2)
     K-->>C: PA-152 v2 challenge
@@ -90,11 +90,11 @@ sequenceDiagram
     X-->>I: ID token (sub == ipaIdpSub)
     I-->>U: consent: Verified alice, Asserted by REALM KDC
     U->>I: Allow
-    I-->>U: confirmation code 481 207
-    Note over U,C: the user types 481207 at the terminal
-    C->>K: AS-REQ #2, PA-152 = "oauth2-confirm 481207"
-    K->>B: Access-Request (Proxy-State, User-Password=481207)
-    B->>I: token (device_code, confirmation_code=481207)
+    I-->>U: confirmation code K7M2XQ
+    Note over U,C: the user types K7M2XQ at the terminal
+    C->>K: AS-REQ #2, PA-152 = "oauth2-confirm K7M2XQ"
+    K->>B: Access-Request (Proxy-State, User-Password=K7M2XQ)
+    B->>I: token (device_code, confirmation_code=K7M2XQ)
     I-->>B: tokens (sub=alice@REALM, acr/amr)
     B-->>K: Access-Accept (Reply-Message: idp-confirmed, idp-mfa)
     K-->>C: AS-REP (TGT, reply key = armor key)
@@ -104,9 +104,9 @@ sequenceDiagram
 
 | Leg | Message |
 |-----|---------|
-| B → I device authorization | `confirmation_input=numeric`, `login_hint=<uid>@<REALM>`, `authorization_details=[{"type":"krb5_tgt","realm":…,"principal":…,"armor":"anonymous"}]` |
+| B → I device authorization | `confirmation_input=alphanumeric`, `login_hint=<uid>@<REALM>`, `authorization_details=[{"type":"krb5_tgt","realm":…,"principal":…,"armor":"anonymous"}]` |
 | I → B | RFC 8628 fields + `confirmation_required`, `confirmation_code_length`, `confirmation_code_charset` |
-| K → C PA-152 challenge | `oauth2 {"v":2,"delivery":"page","verification_uri":…,"user_code":…,"confirmation":{"length":6,"charset":"numeric"},"expires_in":…}` |
+| K → C PA-152 challenge | `oauth2 {"v":2,"delivery":"page","verification_uri":…,"user_code":…,"confirmation":{"length":6,"charset":"alphanumeric"},"expires_in":…}` |
 | C → K second AS-REQ | PA-152 = `oauth2-confirm <code>` (version 1 clients: empty) |
 | K → B | Access-Request with `Proxy-State` (device code state) and `User-Password` (the code) |
 | B → I token request | `device_code` grant + `confirmation_code` |
