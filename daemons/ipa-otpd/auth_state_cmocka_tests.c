@@ -288,6 +288,20 @@ static void test_state_is_bound_to_principal(void **state)
     free(token);
 }
 
+static void test_token_format(void **state)
+{
+    char *token = issue_state(*state);
+    size_t len = strlen(token);
+
+    assert_true(auth_state_is_token(token, len));
+    assert_false(auth_state_is_token(token, len - 1));
+    assert_false(auth_state_is_token(NULL, len));
+    assert_false(auth_state_is_token("passkey {\"phase\":2}", 19));
+    token[0] = 'A';
+    assert_false(auth_state_is_token(token, len));
+    free(token);
+}
+
 static void test_invalid_tokens_are_rejected(void **state)
 {
     const char *dir = *state;
@@ -592,6 +606,7 @@ int main(void)
                                         setup, teardown),
         cmocka_unit_test_setup_teardown(test_state_is_bound_to_principal,
                                         setup, teardown),
+        cmocka_unit_test_setup_teardown(test_token_format, setup, teardown),
         cmocka_unit_test_setup_teardown(test_invalid_tokens_are_rejected,
                                         setup, teardown),
         cmocka_unit_test_setup_teardown(test_expired_state_is_removed,
