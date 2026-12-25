@@ -5,7 +5,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from ipaserver.install import akamuinstance, ipa_akamu_install
+from ipapython.dn import DN
+from ipaserver.install import (
+    akamuinstance, cainstance, installutils, ipa_akamu_install)
 
 
 def _make_install_tool(monkeypatch, installed=False, conf_present=False,
@@ -69,6 +71,15 @@ def test_install_calls_install_instance(monkeypatch):
         assert tool.run() == 0
         akamu_cls.assert_called_once()
         install.assert_called_once_with(fake_ca)
+
+
+def test_ra_certificate_is_shared_on_renewal():
+    base = DN('O=Custom')
+    subject = DN(('CN', akamuinstance.AKAMU_RA_SUBJECT_CN), base)
+    nickname = cainstance.get_ca_renewal_nickname(base, 'CN=My CA', subject)
+    assert nickname == 'akamuRACert'
+    nicknames = installutils.get_nickname_by_subject_dn(base, 'CN=My CA')
+    assert list(nicknames.values()).count(nickname) == 1
 
 
 def test_upgrade_is_refresh_only_when_never_installed(monkeypatch):
