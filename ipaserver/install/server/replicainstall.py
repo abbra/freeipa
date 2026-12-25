@@ -1112,6 +1112,13 @@ def promote_check(installer):
                 conn.connect(ccache=installer._ccache)
             config.ca_host_name = ca_host
             ca_enabled = True  # There is a CA somewhere in the topology
+            if (options.setup_ca and not options.no_akamu
+                    and not akamuinstance.find_akamu_servers(conn)):
+                logger.warning(
+                    "No server in the deployment has Akamu, so it is not "
+                    "configured on this replica. Run ipa-akamu-install on "
+                    "the CA renewal master first, then on this replica.")
+                options.no_akamu = True
             if options.dirsrv_cert_files:
                 logger.error("Certificates could not be provided when "
                              "CA is present on some master.")
