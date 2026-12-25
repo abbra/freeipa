@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives.serialization import pkcs12
 
 from ipaplatform.paths import paths
-from ipaserver.install import ahdapa_otpd
+from ipaserver.install import ahdapa_otpd, ahdapainstance
 
 FQDN = 'kdc1.example.test'
 
@@ -111,6 +111,40 @@ def test_jwks_toml_is_valid_toml(statedir):
     public_key = ahdapa_otpd.ensure_credential(FQDN)
     doc = tomllib.loads('jwks = ' + ahdapa_otpd.jwks_toml(public_key))
     assert doc['jwks'] == {'keys': [ahdapa_otpd.public_jwk(public_key)]}
+
+
+@pytest.mark.parametrize('oidc_child_help, routed', [
+    ('--issuer-url=STRING\n--confirmation-input=STRING', True),
+    ('--issuer-url=STRING\n--client-auth-method=STRING', False),
+    (None, False),
+])
+def test_darc_needs_oidc_child_support(tmp_path, monkeypatch,
+                                       oidc_child_help, routed):
+    oidc_child = tmp_path / 'oidc_child'
+    if oidc_child_help is not None:
+        oidc_child.write_text("#!/bin/sh\necho '%s'\n" % oidc_child_help)
+        oidc_child.chmod(0o755)
+    original = '[global]\nrealm = EXAMPLE.TEST\n'
+    conf = tmp_path / 'default.conf'
+    conf.write_text(original)
+    monkeypatch.setattr(paths, 'OIDC_CHILD', str(oidc_child))
+    monkeypatch.setattr(paths, 'IPA_DEFAULT_CONF', str(conf))
+    restarts = []
+    monkeypatch.setattr(ahdapainstance.services.knownservices.krb5kdc,
+                        'try_restart', lambda: restarts.append(1))
+    instance = ahdapainstance.AhdapaInstance()
+    instance.fqdn = FQDN
+
+    # pylint: disable-next=protected-access
+    instance._configure_otpd_routing()
+
+    if routed:
+        assert 'ahdapa_issuer_url = https://%s/idp' % FQDN in conf.read_text()
+        assert 'ahdapa_darc_confirmation = required' in conf.read_text()
+        assert restarts == [1]
+    else:
+        assert conf.read_text() == original
+        assert not restarts
 
 
 def test_remove_credential(statedir):
