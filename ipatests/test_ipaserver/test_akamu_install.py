@@ -74,6 +74,41 @@ def test_install_calls_install_instance(monkeypatch):
         install.assert_called_once_with(fake_ca)
 
 
+@pytest.mark.parametrize('servers, renewal_master, expected', [
+    (set(), True, 'request'),
+    ({'server.example.test'}, True, 'request'),
+    ({'other.example.test'}, True, 'import'),
+    ({'other.example.test'}, False, 'import'),
+    (set(), False, 'error'),
+])
+def test_ra_certificate_source(monkeypatch, servers, renewal_master,
+                               expected):
+    monkeypatch.setattr(akamuinstance, 'api', SimpleNamespace(
+        env=SimpleNamespace(host='server.example.test',
+                            realm='EXAMPLE.TEST',
+                            domain='example.test'),
+        Backend=SimpleNamespace(ldap2=None)))
+    monkeypatch.setattr(akamuinstance.os.path, 'isfile', lambda path: False)
+    monkeypatch.setattr(akamuinstance, 'find_akamu_servers',
+                        lambda conn: servers)
+    monkeypatch.setattr(akamuinstance.kuipadinstance, 'fetch_key', Mock())
+    done = []
+    monkeypatch.setattr(akamuinstance, 'request_ra_certificate',
+                        lambda ca: done.append('request'))
+    monkeypatch.setattr(akamuinstance, 'import_ra_key',
+                        lambda value: done.append('import'))
+    instance = akamuinstance.AkamuInstance()
+    monkeypatch.setattr(instance, 'configure_instance', Mock())
+    ca = SimpleNamespace(is_renewal_master=lambda: renewal_master)
+    if expected == 'error':
+        with pytest.raises(RuntimeError):
+            instance.install_instance(ca)
+        instance.configure_instance.assert_not_called()
+    else:
+        instance.install_instance(ca)
+        assert done == [expected]
+
+
 def test_find_akamu_servers(monkeypatch):
     monkeypatch.setattr(akamuinstance, 'api', SimpleNamespace(
         env=SimpleNamespace(container_masters=DN('cn=masters'),
