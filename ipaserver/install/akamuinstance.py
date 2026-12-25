@@ -139,6 +139,10 @@ def request_ra_certificate(ca):
     # pylint: disable-next=cyclic-import
     from ipaserver.install import cainstance
     cainstance.update_people_entry(cert)
+    # Replace what a removed installation may have left there: other servers
+    # would pick up that certificate, which does not match the new key.
+    cainstance.update_ca_renewal_entry(
+        api.Backend.ldap2, ipalib.constants.AKAMU_RA_NICKNAME, cert)
     configure_agent_renewal()
 
 
