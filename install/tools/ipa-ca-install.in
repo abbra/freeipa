@@ -231,6 +231,14 @@ def install_replica(safe_options, options):
             'CA', api.Backend.ldap2, [api.env.ca_host]
         )
 
+    if (not options.no_akamu
+            and not akamuinstance.find_akamu_servers(api.Backend.ldap2)):
+        logger.warning(
+            "No server in the deployment has Akamu, so it is not configured "
+            "on this server. Run ipa-akamu-install on the CA renewal master "
+            "first, then on this server.")
+        options.no_akamu = True
+
     # This host is already in cn=masters, so kuipad serves its keys now.
     config.kuipa_keys = cainstance.fetch_kuipa_keys(
         setup_ca=True, setup_kra=False, setup_akamu=not options.no_akamu)
