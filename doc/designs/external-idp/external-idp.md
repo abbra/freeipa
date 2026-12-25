@@ -158,14 +158,16 @@ OAuth 2.0 clients to the external IdPs.
 The "integrated IdP" role described above is now filled by Ahdapa, the
 OAuth2/OIDC identity provider that FreeIPA installs and manages on the
 same host (see [webui-oauth2-login.md](../webui-oauth2-login.md)).
-On new installations `ipa-otpd` routes the device authorization flow
+On new installations where the server's SSSD supports
+[DARC](darc.md), `ipa-otpd` routes the device authorization flow
 through it instead of reaching the external IdP directly.
 
 ### Routing device authorization through Ahdapa
 
 When the `ahdapa_issuer_url` environment variable is set on `ipa-otpd`,
 the daemon routes the OAuth 2.0 Device Authorization Grant flow through
-the local Ahdapa instance. A new installation with Ahdapa writes this
+the local Ahdapa instance. If the server's SSSD supports DARC, a new
+installation with Ahdapa writes this
 variable to `/etc/ipa/default.conf`; existing deployments set it once their
 external IdP registrations allow Ahdapa's redirect URIs. The `ipa-otpd`
 systemd service loads it through the `EnvironmentFile` directive.
