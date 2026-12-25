@@ -116,6 +116,9 @@ static void child_ctx_free(struct child_ctx *child_ctx)
         explicit_bzero(child_ctx->stdin_data, strlen(child_ctx->stdin_data));
         free(child_ctx->stdin_data);
     }
+    if (child_ctx->saved_item != NULL) {
+        otpd_queue_item_free(child_ctx->saved_item);
+    }
     free(child_ctx->principal);
     free(child_ctx);
 }
