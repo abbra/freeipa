@@ -49,7 +49,8 @@ import ipaplatform
 from ipapython import ipautil, admintool, version, ipaldap
 from ipapython.admintool import ScriptError, SERVER_NOT_CONFIGURED  # noqa: E402
 from ipapython.certdb import EXTERNAL_CA_TRUST_FLAGS
-from ipalib.constants import FQDN, MAXHOSTNAMELEN, IPA_CA_CN
+from ipalib.constants import (
+    AKAMU_RA_NICKNAME, FQDN, MAXHOSTNAMELEN, IPA_CA_CN)
 from ipalib.util import validate_hostname
 from ipalib import api, errors, x509
 from ipalib.install import dnsforwarders
@@ -1708,6 +1709,7 @@ def get_nickname_by_subject_dn(subject_base, ca_subject_dn):
         DN('CN=KRA Storage Certificate', subject_base):
             'storageCert cert-pki-kra',
         DN('CN=IPA RA', subject_base): 'ipaCert',
+        DN('CN=Akamu RA', subject_base): AKAMU_RA_NICKNAME,
     }
 
 
