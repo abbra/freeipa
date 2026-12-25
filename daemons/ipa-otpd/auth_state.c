@@ -162,11 +162,12 @@ static int make_state_token(char token[AUTH_STATE_HEX_LENGTH + 1])
     return 0;
 }
 
-static int valid_state_token(const char *state)
+int auth_state_is_token(const void *data, size_t len)
 {
+    const char *state = data;
     size_t i;
 
-    if (state == NULL || strlen(state) != AUTH_STATE_HEX_LENGTH) {
+    if (state == NULL || len != AUTH_STATE_HEX_LENGTH) {
         return 0;
     }
     for (i = 0; i < AUTH_STATE_HEX_LENGTH; i++) {
@@ -230,7 +231,7 @@ static int prune_shard(int shardfd, time_t now, size_t *active)
 
     errno = 0;
     while ((entry = readdir(stream)) != NULL) {
-        if (!valid_state_token(entry->d_name)) {
+        if (!auth_state_is_token(entry->d_name, strlen(entry->d_name))) {
             continue;
         }
         fd = openat(shardfd, entry->d_name,
@@ -429,7 +430,8 @@ int auth_state_consume(const char *state_dir, const char *state,
     }
     *payload = NULL;
     *payload_len = 0;
-    if (!valid_state_token(state) || method == NULL || principal == NULL ||
+    if (state == NULL || !auth_state_is_token(state, strlen(state)) ||
+        method == NULL || principal == NULL ||
         principal_len == 0 || principal_len > AUTH_STATE_PRINCIPAL_MAX) {
         return EINVAL;
     }
@@ -550,7 +552,7 @@ void auth_state_discard(const char *state_dir, const char *state)
     int dirfd;
     int shardfd;
 
-    if (!valid_state_token(state)) {
+    if (state == NULL || !auth_state_is_token(state, strlen(state))) {
         return;
     }
     dirfd = open_state_dir(state_dir);
