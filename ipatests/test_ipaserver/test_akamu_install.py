@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from ipalib import errors
 from ipapython.dn import DN
 from ipaserver.install import (
     akamuinstance, cainstance, installutils, ipa_akamu_install)
@@ -71,6 +72,19 @@ def test_install_calls_install_instance(monkeypatch):
         assert tool.run() == 0
         akamu_cls.assert_called_once()
         install.assert_called_once_with(fake_ca)
+
+
+def test_find_akamu_servers(monkeypatch):
+    monkeypatch.setattr(akamuinstance, 'api', SimpleNamespace(
+        env=SimpleNamespace(container_masters=DN('cn=masters'),
+                            basedn=DN('dc=test'))))
+    conn = Mock()
+    conn.get_entries.return_value = [
+        SimpleNamespace(dn=DN('cn=AKAMU,cn=A.example.test,cn=masters,dc=test'))
+    ]
+    assert akamuinstance.find_akamu_servers(conn) == {'a.example.test'}
+    conn.get_entries.side_effect = errors.EmptyResult(reason='')
+    assert akamuinstance.find_akamu_servers(conn) == set()
 
 
 def test_ra_certificate_is_shared_on_renewal():
