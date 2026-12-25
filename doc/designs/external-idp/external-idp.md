@@ -175,7 +175,7 @@ Return Confirmation), described in [DARC](darc.md): `ipa-otpd` on each
 KDC host is a confidential client of Ahdapa, `ipa-otpd-<fqdn>`,
 authenticated with `private_key_jwt` using a key the installer creates in
 `/var/lib/ipa/ipa-otpd`. It asks for a device code with
-`confirmation_input=numeric`, `login_hint=<uid>@<REALM>` (only that user
+`confirmation_input=alphanumeric`, `login_hint=<uid>@<REALM>` (only that user
 may approve) and a `krb5_tgt` authorization detail, and it sends the
 confirmation code the user typed at the terminal with the token request.
 The public Web UI client `ipa-webui-<fqdn>` no longer has the device code
