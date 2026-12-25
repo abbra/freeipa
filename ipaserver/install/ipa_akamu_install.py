@@ -8,7 +8,8 @@ from ipalib.facts import is_ipa_configured
 from ipalib.install import sysrestore
 from ipaplatform.paths import paths
 from ipapython.admintool import AdminTool
-from ipaserver.install import akamuinstance, cainstance, installutils, sysupgrade
+from ipaserver.install import (
+    akamuinstance, cainstance, installutils, service, sysupgrade)
 
 logger = logging.getLogger(__name__)
 
@@ -62,5 +63,8 @@ class AkamuInstall(AdminTool):
         akamu = akamuinstance.AkamuInstance(
             sysrestore.FileStore(paths.SYSRESTORE))
         akamu.install_instance(ca)
+
+        # Without this ipactl does not start akamu at boot
+        service.sync_services_state(api.env.host)
 
         return 0
