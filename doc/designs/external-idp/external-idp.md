@@ -157,8 +157,8 @@ OAuth 2.0 clients to the external IdPs.
 
 The "integrated IdP" role described above is now filled by Ahdapa, the
 OAuth2/OIDC identity provider that FreeIPA installs and manages on the
-same host (see [webui-oauth2-login.md](../webui-oauth2-login.md)). When
-Ahdapa is deployed, `ipa-otpd` routes the device authorization flow
+same host (see [webui-oauth2-login.md](../webui-oauth2-login.md)).
+On new installations `ipa-otpd` routes the device authorization flow
 through it instead of reaching the external IdP directly.
 
 ### Routing device authorization through Ahdapa
