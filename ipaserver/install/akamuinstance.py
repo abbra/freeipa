@@ -171,6 +171,9 @@ def _create_akamu_ra_agent(ca, cert):
 
     Deliberately omits "Security Domain Administrators" -- ipara needs it
     for domain-level operations Akamu never performs.
+
+    Uninstallation leaves the entry behind; it is then given the new
+    certificate in place of the old one.
     """
     conn = api.Backend.ldap2
     user_dn = DN(('uid', AKAMU_RA_UID), ('ou', 'People'), ca.basedn)
@@ -188,12 +191,19 @@ def _create_akamu_ra_agent(ca, cert):
             cert.serial_number,
             DN(ca.ca_subject),
             DN(('CN', AKAMU_RA_SUBJECT_CN), ca.subject_base))])
-    conn.add_entry(entry)
+    try:
+        conn.add_entry(entry)
+    except errors.DuplicateEntry:
+        existing = conn.get_entry(user_dn)
+        existing['userCertificate'] = entry['userCertificate']
+        existing['description'] = entry['description']
+        conn.update_entry(existing)
 
     for group_cn in ('Certificate Manager Agents',
                      'Registration Manager Agents'):
         group_dn = DN(('cn', group_cn), ('ou', 'groups'), ca.basedn)
-        conn.add_entry_to_group(user_dn, group_dn, 'uniqueMember')
+        with contextlib.suppress(errors.AlreadyGroupMember):
+            conn.add_entry_to_group(user_dn, group_dn, 'uniqueMember')
 
 
 def _set_akamu_ra_cert_perms():
