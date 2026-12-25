@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from ipalib import errors
+from ipalib import errors, x509
 from ipapython.dn import DN
 from ipaserver.install import (
     akamuinstance, cainstance, installutils, ipa_akamu_install)
@@ -120,6 +120,28 @@ def test_find_akamu_servers(monkeypatch):
     assert akamuinstance.find_akamu_servers(conn) == {'a.example.test'}
     conn.get_entries.side_effect = errors.EmptyResult(reason='')
     assert akamuinstance.find_akamu_servers(conn) == set()
+
+
+def test_ra_agent_left_by_removed_installation(monkeypatch):
+    conn = Mock()
+    conn.make_entry.side_effect = lambda dn, **attrs: attrs
+    conn.add_entry.side_effect = errors.DuplicateEntry()
+    conn.add_entry_to_group.side_effect = errors.AlreadyGroupMember()
+    stale = {'userCertificate': ['old'], 'description': ['2;1;old;old']}
+    conn.get_entry.return_value = stale
+    monkeypatch.setattr(akamuinstance, 'api', SimpleNamespace(
+        Backend=SimpleNamespace(ldap2=conn)))
+    ca = SimpleNamespace(basedn=DN('o=ipaca'), subject_base=DN('O=Custom'),
+                         ca_subject='CN=My CA')
+    cert = Mock(spec=x509.IPACertificate, serial_number=7)
+
+    # pylint: disable-next=protected-access
+    akamuinstance._create_akamu_ra_agent(ca, cert)
+
+    assert stale['userCertificate'] == [cert]
+    assert stale['description'] == ['2;7;CN=My CA;CN=Akamu RA,O=Custom']
+    conn.update_entry.assert_called_once_with(stale)
+    assert conn.add_entry_to_group.call_count == 2
 
 
 def test_ra_certificate_is_shared_on_renewal():
