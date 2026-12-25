@@ -37,6 +37,7 @@ import json
 from cryptography import x509 as crypto_x509
 from cryptography.hazmat.backends import default_backend
 
+from ipalib.constants import AKAMU_RA_NICKNAME
 from ipalib.install.kinit import kinit_keytab
 from ipapython import ipautil
 from ipapython.dn import DN
@@ -386,10 +387,10 @@ def retrieve_cert_continuous(reuse_existing, **kwargs):
         if (
             sstore.get_state('pki_hsm', 'enabled')
             and sstore.get_state('pki_hsm', 'token_name')
-            and nickname != 'ipaCert'
+            and nickname not in ('ipaCert', AKAMU_RA_NICKNAME)
         ):
             # HSMs must be networked so the cert is already present
-            # exception of the RA Agent certificate.
+            # exception of the RA Agent certificates, which are files.
             return (
                 ISSUED,
                 new_cert.public_bytes(x509.Encoding.PEM).decode("ascii"),
