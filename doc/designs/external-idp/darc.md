@@ -183,10 +183,23 @@ remaining concern is volume:
 
 | Option | Meaning |
 |--------|---------|
-| `ahdapa_issuer_url` | Route Kerberos IdP logins through Ahdapa (set on new installations). |
+| `ahdapa_issuer_url` | Route Kerberos IdP logins through Ahdapa (set on new installations if the server's SSSD supports DARC). |
 | `ahdapa_darc_confirmation` | `required` (default): no TGT without the code. `off`: this host's `ipa-otpd` client runs plain RFC 8628 (listed in Ahdapa's `confirmation_exempt_clients`); Ahdapa still mediates the flow and X still never sees the device grant. |
 
-New installations get `required`. `ipa-server-upgrade` on a server that
+The installer runs `oidc_child --help` to detect whether SSSD on the server
+supports DARC. If it does, new installations get `required`. If not,
+`ipa-otpd` could not log in to Ahdapa, so the installer sets neither option,
+logs a warning, and `ipa-otpd` runs the device flow with the external IdP
+directly, without a confirmation code. After updating SSSD, set both options
+and restart `krb5kdc`. The check runs only at installation: with the options
+set, a server whose SSSD lacks DARC support refuses IdP logins.
+
+SSSD support on Kerberos clients is not detected, on purpose. The first
+AS-REQ does not carry it, and a client's claim could not be trusted: in the
+phishing attack that DARC stops, the attacker runs the terminal and would
+claim to have no support.
+
+`ipa-server-upgrade` on a server that
 already routes through Ahdapa writes `off` if the option is absent, so that
 Kerberos clients without DARC support keep working; set it to `required`
 and run `ipa-server-upgrade` once all clients run SSSD with DARC support.
