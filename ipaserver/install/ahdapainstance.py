@@ -176,7 +176,19 @@ class AhdapaInstance(SimpleServiceInstance):
         Only on a new installation: an existing deployment switches when
         its external IdP registrations allow ahdapa's redirect URIs, by
         setting ahdapa_issuer_url in default.conf.
+
+        Without DARC support in oidc_child every login through ahdapa would
+        fail, so ipa-otpd then keeps using the external IdPs directly.
         """
+        if not ahdapa_otpd.oidc_child_supports_darc():
+            logger.warning(
+                'SSSD on this server does not support DARC, so Kerberos IdP '
+                'logins do not go through ahdapa and need no confirmation '
+                'code. After updating SSSD, set %s = https://%s/idp and '
+                '%s = required in %s and restart krb5kdc.',
+                OTPD_ISSUER_OPTION, self.fqdn, DARC_OPTION,
+                paths.IPA_DEFAULT_CONF)
+            return
         changed = _set_global_options({
             OTPD_ISSUER_OPTION: 'https://{}/idp'.format(self.fqdn),
             DARC_OPTION: 'required',
