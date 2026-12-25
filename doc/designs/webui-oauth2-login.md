@@ -17,8 +17,7 @@ and federated login through external identity providers configured in IPA.
 This design proposes two changes:
 
 1. **Installer integration**: FreeIPA server installation gains the ability to
-   deploy, configure, and manage Ahdapa instance as a co-located service,
-   following the same patterns used for ipa-custodia.
+   deploy, configure, and manage Ahdapa instance as a co-located service.
 
 2. **Web UI authentication redirect**: Instead of showing its own login form,
    the IPA Web UI redirects unauthenticated users to Ahdapa's OAuth2
@@ -84,14 +83,20 @@ password and OTP via the traditional login page.
 `--no-idp`, there is currently no standalone command to deploy Ahdapa after
 the fact. The `upgrade_instance()` method only re-configures Ahdapa if it
 was previously installed (the `ahdapa/installed` sysupgrade flag is set).
-A dedicated `ipa-idp-install` command is planned for a future iteration.
+The same applies to a server that predates Ahdapa: `ipa-server-upgrade` does
+not add it. A dedicated `ipa-idp-install` command is planned for a future
+iteration.
 
 ### UC5: Multi-node topology with Ahdapa
 
-Ahdapa instances to be deployed on all IPA replicas. Each instance discovers
-peers via the IPA replication topology and synchronizes state through a gossip
-protocol. All nodes use the same issuer URL (typically
-`https://ipa-ca.example.com/idp`) so tokens are valid cluster-wide.
+Ahdapa is deployed on every IPA replica installed without `--no-idp`. Each
+instance discovers peers via the IPA replication topology and synchronizes
+state through a gossip protocol. Each node uses its own issuer URL
+(`https://<hostname>/idp`) and its own Web UI client. Ahdapa accepts tokens
+issued by its peers, because signing keys are part of the synchronized state
+and the peers' issuer URLs are derived from the topology. The Web UI login
+does not depend on this: the browser, the IPA Web UI and Ahdapa all use the
+same host.
 
 ## How to Use
 
@@ -165,8 +170,7 @@ sequenceDiagram
 
 ### Part 1: Installer integration
 
-Ahdapa instance installation follows the pattern established by ipa-custodia: a
-service instance class manages the deployment lifecycle.
+A service instance class, `AhdapaInstance`, manages the deployment lifecycle.
 
 #### Service registration
 
@@ -176,7 +180,8 @@ A new entry in `ipaserver/masters.py`:
 service_definition('ahdapa', 42, 'IDP'),
 ```
 
-Start order 42 places ahdapa after custodia (41) and before the CA (50). The
+Start order 42 places ahdapa after httpd (40) and before kuipad (43) and the
+CA (50). The
 service entry name `IDP` is used in LDAP under
 `cn=IDP,cn=<hostname>,cn=masters,cn=ipa,cn=etc,<suffix>`.
 
@@ -207,13 +212,20 @@ Main server configuration with sections for:
 - `[db]`: SQLite database URL, max connections
 - `[gssapi]`: gssproxy integration, service principal, initiator principal,
   ccache path
-- `[ipa]`: LDAP URI (`ldapi://`), cache TTL
+- `[ipa]`: LDAP URI (`ldapi://`), base DN, cache TTL. The base DN is explicit
+  because reading it from the root DSE fails when anonymous access is
+  disabled
 - `[clients]`: path to the static client registration file
 - `[webui]`: path to ahdapa's own Web UI static assets
 - `[tokens]`: token lifetimes (access 15m, refresh 8h, auth code 60s,
   session 10h)
+- `[device_flow]`, `[[authorization_details.types]]` and
+  `[[authorization_details.rules]]`: confirmation codes for Kerberos IdP
+  logins (see [DARC](external-idp/darc.md))
+- `[cluster]`: forwards a request to the server that started the flow
 - `[gossip]`: IPA topology-based peer discovery
-- `[[rbac.role]]` and `[[rbac.group_role]]`: RBAC mapping from IPA groups
+- `[[rbac.role]]` and `[[rbac.group_role]]`: RBAC mapping from IPA groups:
+  `admins` get full access, `ipausers` get read-only access
 
 Template: `install/share/ahdapa.toml.template`
 
@@ -237,9 +249,14 @@ S4U2Proxy capabilities:
   cred_store = keytab:$HTTP_KEYTAB
   cred_store = client_keytab:$HTTP_KEYTAB
   allow_protocol_transition = true
+  allow_constrained_delegation = true
   cred_usage = both
   euid = $AHDAPA_USER
 ```
+
+S4U2Proxy (`allow_constrained_delegation`) is needed for Ahdapa's self-service
+operations. Ahdapa changes a user's OTP tokens, passkeys and profile in LDAP
+as that user, so the server's own access controls apply.
 
 The `$AHDAPA_USER` variable is substituted with the numeric UID of the
 `ahdapa` system user at install time.
@@ -254,16 +271,17 @@ Content-Security-Policy), a permanent redirect from `/idp` to `/idp/`,
 and a rewrite rule to enforce HTTPS:
 
 ```apache
-ProxyPass        /idp/  unix:$AHDAPA_SOCKET|http://localhost/  nocanon
-ProxyPassReverse /idp/  http://localhost/
-ProxyPassReverseCookiePath / /idp/
-ProxyPreserveHost On
+LimitRequestFieldSize 32768
 
 RedirectMatch permanent ^/idp$ /idp/
 
 <Location "/idp/">
     AuthType None
     Require all granted
+    ProxyPass        unix:$AHDAPA_SOCKET|http://ahdapa-local/  nocanon ResponseFieldSize=32768
+    ProxyPassReverse http://ahdapa-local/
+    ProxyPassReverseCookiePath / /idp/
+    ProxyPreserveHost On
     SSLOptions +StdEnvVars +ExportCertData +StrictRequire
     SSLVerifyClient none
     RequestHeader set X-Forwarded-Proto "https"
@@ -275,6 +293,14 @@ RedirectMatch permanent ^/idp$ /idp/
 RewriteCond %{SERVER_PORT} !^443$
 RewriteRule ^/idp/(.*)     https://%{HTTP_HOST}/idp/$1 [L,R=307,NC]
 ```
+
+- The two 32 KiB limits exist because Ahdapa's session cookie contains the
+  user's group memberships and can exceed Apache's 8 KiB default, both in the
+  login response and in later requests.
+- The proxy directives are inside `<Location>`, and the backend name
+  `ahdapa-local` is unique. mod_proxy would otherwise mix up cookie path
+  rewriting and pooled connections between Ahdapa and Akamu, which is proxied
+  the same way.
 
 Template: `install/share/ipa-idp-proxy.conf.template`
 
@@ -289,13 +315,28 @@ RPM package. The installer verifies that the user exists (via
 | `/etc/ahdapa/` | ahdapa:ahdapa | 0755 | Configuration |
 | `/etc/ahdapa/ahdapa.toml` | ahdapa:ahdapa | 0600 | Main config |
 | `/etc/ahdapa/clients.toml` | ahdapa:ahdapa | 0600 | Client registration |
+| `/var/lib/ipa/ipa-otpd/` | root:root | 0700 | Key of the `ipa-otpd-<hostname>` client |
 
-#### LDAP container
+If the packaged unit sets `ProtectSystem=strict`, the installer also adds a
+systemd drop-in for `ahdapa.service` with `ReadWritePaths=/run/ahdapa`,
+because systemd 263 and later mount `/run` read-only in that mode.
 
-The installer creates an LDAP container `cn=ahdapa,cn=ipa,cn=etc,<suffix>`
-via the update file `install/updates/78-ahdapa.update`. This is an
-idempotent operation that creates the entry only if it does not already
-exist.
+#### LDAP container and permissions
+
+The update file `install/updates/92-ahdapa.update` creates the LDAP container
+`cn=ahdapa,cn=ipa,cn=etc,<suffix>` and the access Ahdapa needs to read IPA
+data with the HTTP service principal:
+
+| Entry | Grants |
+|-------|--------|
+| Role `Ahdapa Services` | Both privileges below |
+| Privilege `Ahdapa Topology Read` | `System: Read Topology Segments`, `System: Read Trust Information` |
+| Privilege `Ahdapa IdP Read` | `System: Read External IdP server`, `Ahdapa - Read user IdP attributes` |
+| Permission `Ahdapa - Read user IdP attributes` | Read `ipauserauthtype`, `ipaidpconfiglink` and `ipaidpsub` of users |
+
+The update is idempotent and is applied on every server with the other LDAP
+updates. The role has no members until the installer adds
+`HTTP/<hostname>@REALM` of a host where Ahdapa is installed.
 
 #### S4U2Self delegation
 
@@ -318,12 +359,17 @@ tool to create:
 
 This is one shared, gossip-synced rule across the whole cluster: the first
 replica to run creates it with its own client_id; every later replica's
-install/upgrade adds its own client_id to the existing rule
+installation adds its own client_id to the existing rule
 (`ahdapactl hbac update <id> --add-clients ...`) rather than skipping past
 it, since replicas do not all share a single client_id (see below).
 
 These operations are performed after Ahdapa is running because they use
-Ahdapa's own API (`ahdapactl --url ... --kerberos`).
+Ahdapa's own API (`ahdapactl --url ... --kerberos`). They need a Kerberos
+ticket of a member of the `admins` group. The installer acquires one in a
+private credential cache when it has the administrator's password, and
+otherwise uses the credential cache already present in its environment. On
+the first server, Ahdapa is therefore installed after the `admin` password
+has been set.
 
 #### SELinux policy
 
@@ -363,14 +409,18 @@ skip_consent               = true
 This is a public client (no secret) because the authorization code exchange
 is performed server-side by the IPA WSGI handler. The `krb5:ccache` scope
 authorizes the client to request Kerberos credential exchange from Ahdapa's
-internal ccache endpoint. `skip_consent` is set because this is FreeIPA's
+internal ccache endpoint. The client has no `device_code` grant: anyone can
+use a public client ID, so it must not be able to start device flows. The
+same file registers `ipa-otpd-<hostname>`, the confidential client `ipa-otpd`
+uses for them (see [DARC](external-idp/darc.md)).
+`skip_consent` is set because this is FreeIPA's
 own first-party Web UI, not a third party requesting delegated access --
 without it, ahdapa would show a consent screen on every single login.
 
 #### Installer class
 
-New file `ipaserver/install/ahdapainstance.py` implementing `AhdapaInstance`,
-modeled after `CustodiaInstance`. It defines `idp_client_id(fqdn)`, a
+New file `ipaserver/install/ahdapainstance.py` implementing `AhdapaInstance`.
+It defines `idp_client_id(fqdn)`, a
 function (not a constant, since the value is per-replica) imported by
 `rpcserver.py`.
 
@@ -379,27 +429,37 @@ class AhdapaInstance(SimpleServiceInstance):
     def __init__(self, fstore=None):
         super().__init__("ahdapa")
 
-    def create_instance(self, realm, host_name, domain, ldap_suffix=None):
+    def configure_instance(self, realm, host_name, domain, ldap_suffix=None,
+                           admin_principal=None, admin_password=None):
         self.step("creating ahdapa container",
                   self._create_container)
         self.step("enabling S4U2Self delegation on HTTP service",
                   self._enable_delegation)
+        self.step("granting ahdapa service role membership",
+                  self._grant_role_membership)
+        self.step("creating ipa-otpd client key for ahdapa",
+                  self._configure_otpd_client)
         self.step("configuring ahdapa",
                   self._configure_ahdapa)
+        self.step("routing Kerberos IdP logins through ahdapa",
+                  self._configure_otpd_routing)
         self.step("configuring gssproxy for ahdapa",
                   self._configure_gssproxy)
         self.step("configuring httpd proxy for ahdapa",
                   self._configure_httpd_proxy)
         # ... SimpleServiceInstance.create_instance starts the service ...
-        # After the service is running:
+        # After ahdapa's socket is open, httpd is reloaded, then:
         self._configure_hbac()  # creates krb5:ccache scope and HBAC rule
 ```
 
-The `_create_container` method runs the `78-ahdapa.update` LDAP update.
+The `_create_container` method runs the `92-ahdapa.update` LDAP update.
 The `_enable_delegation` method sets `ipakrboktoauthasdelegate=True` on
-the HTTP service principal if not already set. The `_configure_ahdapa`
+the HTTP service principal if not already set. The
+`_grant_role_membership` method adds the HTTP service principal to the
+`Ahdapa Services` role. The `_configure_ahdapa`
 method deploys both `ahdapa.toml` and `clients.toml` using `_write_secure`
-(atomic write via `os.open` with explicit mode 0o600 and `os.fchown`).
+(files are opened with mode 0o600 and owned by `ahdapa` before any content
+is written).
 The `_configure_hbac` method runs after Ahdapa is started and uses
 `ahdapactl` to create the `krb5:ccache` scope and HBAC rule.
 
@@ -410,6 +470,9 @@ The `AhdapaInstance.uninstall()` method reverses the installation:
 - Restores or removes configuration files: `ipa-idp-proxy.conf`,
   `20-ahdapa.conf`, `clients.toml`, and `ahdapa.toml` (using `fstore`
   backup restoration or `ipautil.remove_file`)
+- Empties `/var/lib/ahdapa`: the database holds signing keys wrapped with a
+  key generated at install time, so a reinstall could not use it
+- Removes the systemd drop-in and the `ipa-otpd` client key
 - Sets the upgrade state to `installed=False`
 
 ### Part 2: Web UI OAuth2 authentication flow
@@ -434,7 +497,8 @@ A new WSGI handler class `login_oidc` is added to `ipaserver/rpcserver.py`,
 extending `Backend` and `KerberosSession`. It is registered as a plugin via
 `ipaserver/plugins/xmlserver.py`.
 
-The handler serves two functions on the same mount point:
+The handler serves two functions on the same mount point. Both reject
+requests that fail `check_referer()` with 400.
 
 **GET `/ipa/session/login_oidc`** — returns OIDC configuration:
 
@@ -640,9 +704,9 @@ operation when the IPA backend POSTs the access token to
 directly.
 
 **Referer checking.** The existing `check_referer()` method in `HTTP_Status`
-validates that requests originate from `https://<ipa_host>/ipa/`. Since the
-code exchange POST comes from the UI JavaScript (running on `/ipa/ui/`), the
-referer check passes.
+validates that requests originate from `https://<ipa_host>/ipa/`. It is
+applied to both GET and POST. Since the requests come from the UI JavaScript
+(running on `/ipa/ui/`), the referer check passes.
 
 ## Implementation
 
@@ -651,11 +715,12 @@ referer check passes.
 | File | Purpose |
 |------|---------|
 | `ipaserver/install/ahdapainstance.py` | Installer class for ahdapa service; defines `idp_client_id(fqdn)` |
+| `ipaserver/install/ahdapa_otpd.py` | Key and client registration of `ipa-otpd` |
 | `install/share/ahdapa.toml.template` | ahdapa main configuration template |
 | `install/share/ahdapa-clients.toml.template` | Static OAuth2 client registration template |
 | `install/share/ahdapa-gssproxy.conf.template` | gssproxy drop-in template |
 | `install/share/ipa-idp-proxy.conf.template` | Apache reverse proxy template |
-| `install/updates/78-ahdapa.update` | LDAP update for ahdapa container |
+| `install/updates/92-ahdapa.update` | LDAP update for ahdapa container, role, privileges and permission |
 
 ### Modified files
 
@@ -671,11 +736,12 @@ referer check passes.
 | `install/ui/src/freeipa/widgets/LoginScreen.js` | Add SSO login button (hidden by default, shown after OIDC probe) |
 | `install/ui/src/freeipa/Application_controller.js` | Auto-redirect to IdP in `on_authenticate()` with fallback to login form |
 | `install/ui/src/freeipa/app_container.js` | Handle OIDC callback (`code`+`state` parameters) on init |
-| `ipaserver/install/server/install.py` | Import `ahdapainstance`; call `AhdapaInstance.create_instance()` guarded by `not options.no_idp`; call `AhdapaInstance.uninstall()` in uninstall path |
-| `ipaserver/install/server/replicainstall.py` | Import `ahdapainstance`; call `AhdapaInstance.create_instance()` guarded by `not options.no_idp` |
+| `ipaserver/install/server/install.py` | Import `ahdapainstance`; call `AhdapaInstance.configure_instance()` guarded by `not options.no_idp`; call `AhdapaInstance.uninstall()` in uninstall path |
+| `ipaserver/install/server/replicainstall.py` | Import `ahdapainstance`; call `AhdapaInstance.configure_instance()` guarded by `not options.no_idp` |
+| `ipaserver/install/ipa_backup.py`, `ipaserver/install/ipa_restore.py` | Back up the ahdapa configuration and state; clear the state directory before restore |
 | `ipaserver/install/server/upgrade.py` | Import `ahdapainstance`; call `AhdapaInstance.upgrade_instance()` |
 | `install/share/Makefile.am` | Add ahdapa template files and proxy config template |
-| `install/updates/Makefile.am` | Add `78-ahdapa.update` |
+| `install/updates/Makefile.am` | Add `92-ahdapa.update` |
 | `freeipa.spec.in` | Add `Requires: ahdapa` to ipa-server package |
 
 ### Dependencies
@@ -705,9 +771,8 @@ individually in `ipa_backup.py`'s `files`, plus `AHDAPA_STATE_DIR`
 (`/var/lib/ahdapa`) as a whole directory in `dirs` -- this carries the
 CRDT-backed database (OAuth2 client registrations, HBAC rules, sessions,
 audit state) and anything else ahdapa persists there. `ipa_restore.py`
-needs no ahdapa-specific code: it extracts the archive generically and
-already restarts gssproxy and `ipactl`-managed services (which include
-`ahdapa`, registered in `ipaserver/masters.py`) after restore.
+removes `AHDAPA_STATE_DIR` before extracting the archive, because leftover
+SQLite `-wal`/`-shm` files would be replayed onto the restored database.
 
 ## Feature Management
 
@@ -747,17 +812,27 @@ When upgrading an IPA server that already has Ahdapa deployed:
 1. `AhdapaInstance.upgrade_instance()` is called from `upgrade.py`. It
    checks the `sysupgrade` state for `ahdapa/installed`. If installed,
    it re-deploys configuration files (`ahdapa.toml`, `clients.toml`,
-   gssproxy, httpd proxy) and restarts the service. If the configuration
-   file is missing, a full reinstallation is triggered.
+   gssproxy, httpd proxy), restarts the service and reloads httpd. It does
+   not repeat the delegation, role membership, scope and HBAC steps. If the
+   configuration file is missing, a full reinstallation is triggered.
+   It creates the `ipa-otpd` client key if needed but does not route Kerberos
+   IdP logins through Ahdapa (see
+   [DARC](external-idp/darc.md#configuration-and-rollout)).
 
 2. The Apache configuration template version is incremented (VERSION line in
    `ipa.conf.template`). The upgrade process regenerates `ipa.conf` from the
    template, adding the `login_oidc` location exemption.
 
-3. The LDAP update file `78-ahdapa.update` is idempotent — it creates entries
+3. The LDAP update file `92-ahdapa.update` is idempotent — it creates entries
    only if they do not already exist.
 
+A server without Ahdapa stays without it.
+
 ## Test plan
+
+`ipatests/test_integration/test_kuipa_backup.py` covers backup, reinstall and
+restore of a server with Ahdapa. The other tests below are not implemented
+yet.
 
 ### Unit tests
 
@@ -777,15 +852,15 @@ When upgrading an IPA server that already has Ahdapa deployed:
 3. **Password fallback**: verify the built-in password login form still works
    when Ahdapa is not deployed (--no-idp)
 
-4. **Multi-replica**: deploy Ahdapa on two replicas, verify a session
-   obtained from one replica is valid on the other
+4. **Multi-replica**: deploy Ahdapa on two replicas, verify that Web UI login
+   works on each of them and that the shared HBAC rule lists both client IDs
 
-6. **Install/uninstall**: verify `ipa-server-install` deploys Ahdapa by
+5. **Install/uninstall**: verify `ipa-server-install` deploys Ahdapa by
    default, and that `ipa-server-install --uninstall` correctly removes all
-   configuration files, LDAP entries, and services
+   configuration files, the local state and the service
 
-7. **Upgrade**: verify that upgrading from a version without this feature
-   does not break existing authentication
+6. **Upgrade**: verify that upgrading from a version without this feature
+   does not install Ahdapa and does not break existing authentication
 
 ## Troubleshooting and debugging
 
@@ -793,8 +868,11 @@ When upgrading an IPA server that already has Ahdapa deployed:
 
 ```bash
 systemctl status ahdapa
-journalctl -u ahdapa -f
+journalctl --namespace=ahdapa -f
 ```
+
+The ahdapa service logs to its own journal namespace, so `journalctl -u ahdapa`
+without `--namespace` does not show its messages.
 
 ### Verifying OIDC discovery
 
@@ -805,11 +883,13 @@ curl -s https://ipa.example.com/idp/.well-known/openid-configuration | python3 -
 ### Verifying the IPA OIDC endpoint
 
 ```bash
-curl -s https://ipa.example.com/ipa/session/login_oidc
+curl -s -H 'Referer: https://ipa.example.com/ipa/ui/' \
+    https://ipa.example.com/ipa/session/login_oidc
 ```
 
 Returns JSON with authorization endpoint configuration if Ahdapa is
-deployed, or 404 if not.
+deployed, or 404 if not. Without the `Referer` header the request is rejected
+with 400.
 
 ### Common issues
 
@@ -828,16 +908,16 @@ PKCE state.
 **Session not established after redirect:**
 The ccache exchange or S4U2Self operation in Ahdapa failed. Check:
 ```bash
-journalctl -u ahdapa -f
+journalctl --namespace=ahdapa -f
 journalctl -u gssproxy -f
 ```
 Verify `/etc/gssproxy/20-ahdapa.conf` has `allow_protocol_transition = true`
 and that the HTTP service principal has `ipakrboktoauthasdelegate=True`:
 ```bash
-ipa service-show HTTP/<hostname>@REALM --all | grep oktoauthasdelegate
+ipa service-show HTTP/<hostname>@REALM --all --raw | grep oktoauthasdelegate
 ```
 
-**502 Bad Gateway on `/idp/` paths:**
+**503 Service Unavailable on `/idp/` paths:**
 Apache cannot connect to ahdapa's Unix socket. Verify:
 ```bash
 ls -la /run/ahdapa/ahdapa.sock
@@ -854,7 +934,7 @@ KRB5CCNAME=/run/ahdapa/ahdapa.ccache ldapsearch -Y GSSAPI -b "" -s base
 
 | Component | Log |
 |-----------|-----|
-| ahdapa | `journalctl -u ahdapa` |
+| ahdapa | `journalctl --namespace=ahdapa` |
 | Apache (proxy) | `/var/log/httpd/error_log` |
 | gssproxy | `journalctl -u gssproxy` |
 | IPA WSGI | `/var/log/httpd/error_log` (mod_wsgi stderr) |
