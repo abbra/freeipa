@@ -12,6 +12,7 @@ import traceback
 
 from ipalib.install.kinit import kinit_keytab
 from ipalib import api, x509
+from ipaplatform import services
 from ipaserver.install import certs, cainstance
 from ipaplatform.paths import paths
 
@@ -56,6 +57,9 @@ def _main():
         if api.Backend.ldap2.isconnected():
             api.Backend.ldap2.disconnect()
         shutil.rmtree(tmpdir)
+
+    # akamu reads the certificate only when it starts
+    services.service('akamu', api).try_restart()
 
 
 def main():
