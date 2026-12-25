@@ -28,9 +28,9 @@ def _make_install_tool(monkeypatch, installed=False, conf_present=False,
                             domain='example.test'),
         Backend=SimpleNamespace(ldap2=SimpleNamespace())))
     monkeypatch.setattr(ipa_akamu_install.installutils,
-                        'default_subject_base', lambda realm: 'O=%s' % realm)
+                        'find_subject_base', lambda: 'O=Custom')
     monkeypatch.setattr(ipa_akamu_install.installutils,
-                        'default_ca_subject_dn', lambda subj: 'CN=%s' % subj)
+                        'lookup_ca_subject', lambda api, base: 'CN=My CA')
     return ipa_akamu_install.AkamuInstall(SimpleNamespace(), [])
 
 
@@ -72,6 +72,8 @@ def test_install_calls_install_instance(monkeypatch):
         assert tool.run() == 0
         akamu_cls.assert_called_once()
         install.assert_called_once_with(fake_ca)
+    assert fake_ca.subject_base == 'O=Custom'
+    assert fake_ca.ca_subject == 'CN=My CA'
 
 
 @pytest.mark.parametrize('servers, renewal_master, expected', [
